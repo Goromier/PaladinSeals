@@ -1,0 +1,18 @@
+<Bindings>
+  <Binding name="CLICK SiegelHelferSlot1:LeftButton" header="SIEGELHELFER">
+  </Binding>
+  <Binding name="CLICK SiegelHelferSlot2:LeftButton">
+  </Binding>
+  <Binding name="CLICK SiegelHelferSlot3:LeftButton">
+  </Binding>
+  <Binding name="CLICK SiegelHelferSlot4:LeftButton">
+  </Binding>
+  <Binding name="CLICK SiegelHelferSlot5:LeftButton">
+  </Binding>
+  <Binding name="CLICK SiegelHelferSlot6:LeftButton">
+  </Binding>
+  <Binding name="CLICK SiegelHelferSlot7:LeftButton">
+  </Binding>
+  <Binding name="CLICK SiegelHelferJudge:LeftButton">
+  </Binding>
+</Bindings>

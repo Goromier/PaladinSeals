@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Paladin Seals
+## Title-deDE: Siegel-Helfer
+## IconTexture: Interface\AddOns\SiegelHelfer\Logo
+## Notes: Seal slots for Paladins (WoW Forever): 1-7 clickable seals, remaining time of your active seal, flashing and optional sound before it runs out, a no-seal warning in combat and a Judgement button. Language: automatic, German or English. Command: /seals
+## Notes-deDE: Siegel-Slots für Paladine (WoW Forever): 1–7 klickbare Siegel, Restlaufzeit des aktiven Siegels, Blinken und optionaler Warnton vor Ablauf, Warnung ohne Siegel im Kampf und Richturteil-Knopf. Sprache automatisch, Deutsch oder Englisch. Befehl: /siegel
+## Author: Goromier
+## Version: 1.0.0
+## SavedVariablesPerCharacter: SiegelHelferDB
+
+SiegelHelfer.lua

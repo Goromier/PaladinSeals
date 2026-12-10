@@ -6,6 +6,7 @@
 ## Notes-deDE: Siegel-Slots für Paladine (WoW Forever): 1–7 klickbare Siegel, Restlaufzeit des aktiven Siegels, Blinken und optionaler Warnton vor Ablauf, Warnung ohne Siegel im Kampf und Richturteil-Knopf. Sprache automatisch, Deutsch oder Englisch. Befehl: /siegel
 ## Author: Goromier
 ## Version: 1.0.0
+## X-Curse-Project-ID: 1864341
 ## SavedVariablesPerCharacter: SiegelHelferDB
 
 SiegelHelfer.lua

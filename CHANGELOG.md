@@ -12,7 +12,7 @@ Verbesserungen nach dem Vergleich mit „PaladinSealHUD“. Übernommen wurden I
   - Funke, Leuchten und goldener Symbolrahmen wurden mit Higgsfield erstellt.
 - **Siegel-Leiste abschaltbar**, wenn dir der Bogen reicht.
 - **Genaue Siegelzeit auch im Kampf.** Das Addon merkt sich die Buff-Nummer deines Siegels und fragt das Spiel nach dessen Laufzeit. Sind die Zahlen lesbar, stimmt die Restzeit genau. Hält das Spiel sie geheim, zeichnet es die Uhr am Slot selbst. Verschwindet das Siegel im Kampf, merkt das Addon es jetzt sofort.
-- **Treffer sicherer erkannt.** Das Ziel meldet jeden Treffer, Fehlschlag, jedes Ausweichen und Parieren. Ein pariertes oder verfehltes Schlagen zählt keinen Stapel mehr, auch wenn sich gerade zufällig ein Buff ändert. `/siegel echo` zeigt, wie der letzte Schlag gewertet wurde.
+- **Treffer sicherer erkannt.** Das Ziel meldet jeden Treffer, Fehlschlag, jedes Ausweichen und Parieren. Ein parierter oder verfehlter Schlag zählt keinen Stapel mehr, auch wenn sich gerade zufällig ein Buff ändert. `/siegel echo` zeigt, wie der letzte Schlag gewertet wurde.
 - **Neu: Siegel-Paar nach Waffentempo** (Häkchen im Menü oder `/siegel tempo`). Bis 2,5 Sek.: Rechtschaffenheit 3 Stapel, dann Furor. 2,6 bis 3,2: Rechtschaffenheit 2 Stapel, dann Befehl. Ab 3,3: Befehl 3 Stapel, dann Rechtschaffenheit. Das Tempo liest das Addon aus dem Tooltip deiner Waffe.
 - **Neu: Ton „Glocke“ mit eigener Lautstärke** in 10-%-Schritten (Menü oder `/siegel lautstaerke 10-100`), unabhängig von der Spiel-Lautstärke.
 - `/siegel status` zeigt jetzt, woher die Restzeit kommt, und das Waffentempo.

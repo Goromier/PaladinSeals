@@ -13,6 +13,9 @@ Deine Siegel als klickbare Slots nebeneinander: Ein Klick wirkt das Siegel, das 
 
 ## Funktionen
 
+- **Neu in 1.4.0: Siegel-Bogen neben deiner Figur** – weicher, leuchtender Bogen in Siegelfarbe mit Restzeit, innen der **Schwungtimer**; in der Mitte das aktive Siegel mit großer Zahl, daneben das Echo mit Stapeln, oben das Wechsel-Siegel. **Beide Symbole sind klickbar.** Links oder rechts (gespiegelt), Größe einstellbar, Siegel-Leiste abschaltbar
+- **Genaue Siegelzeit auch im Kampf**, Treffer über die Kampfmeldungen des Ziels (Parieren/Verfehlen zählt keinen Stapel)
+- **Siegel-Paar nach Waffentempo** (Option) und Ton **„Glocke“ mit eigener Lautstärke** (10–100 %)
 - **1 bis 7 Siegel-Slots**, waagerecht oder senkrecht – Klick (oder eigene Taste) wirkt das Siegel im höchsten Rang
 - **Alle Siegel aus WoW Forever:** Rechtschaffenheit, Kreuzfahrer, **Furor**, Gerechtigkeit, Licht, Weisheit, Befehl
 - **Restlaufzeit nur am aktiven Siegel** – erst nach dem Wirken, mit goldenem Rahmen und ablaufender Uhr
@@ -54,6 +57,10 @@ Für andere Klassen bleibt das Addon inaktiv. Einstellungen werden pro Charakter
 | `/siegel test` | Vorschau: Slot 1 läuft 8 Sekunden, mit vollen Stapeln und Hinweis |
 | `/siegel stapel an` / `aus` / `1-3` | Stapel-Anzeige von Entfesselter Zorn, Wechseln ab 1–3 Stapeln (`stacks`) |
 | `/siegel schwung` | Schwungbalken an/aus (`swing`) |
+| `/siegel seite links` / `rechts` | Siegel-Bogen links oder rechts (`side`) |
+| `/siegel leiste` | Siegel-Leiste an/aus, der Bogen bleibt (`bar`) |
+| `/siegel tempo` | Siegel-Paar nach Waffentempo an/aus (`speed`) |
+| `/siegel lautstaerke 50` | Glocke mit 10–100 % Lautstärke (`volume`) |
 | `/siegel ton` | Nächsten Warnton wählen (`sound`) |
 | `/siegel minimap` / `minimap reset` | Minimap-Knopf aus/an bzw. zurücksetzen |
 | `/siegel echo` | Zeigt, was das Addon über die Echo-Buffs weiß (Fehlersuche) |
@@ -67,6 +74,8 @@ Tasten belegen: Menü → Tastaturbelegung → AddOns → Siegel-Helfer (alle Sl
 ## Bilder
 
 <p align="center">
+  <img src="screenshots/04-siegel-bogen.png" alt="Siegel-Bogen" width="720"><br>
+  <img src="screenshots/05-bogen-links-rechts.png" alt="Bogen links oder rechts" width="720"><br>
   <img src="screenshots/01-stapel-wechsel-hinweis.png" alt="Stapel und Wechsel-Hinweis" width="720"><br>
   <img src="screenshots/02-einstellungsmenue.png" alt="Einstellungsmenü" width="350">
   <img src="screenshots/03-settings-menu-english.png" alt="Settings menu (English)" width="350">
@@ -80,7 +89,7 @@ Bitte im Forum **#bug-reports** auf unserem [Discord](https://discord.gg/uEaAeNw
 
 ## English
 
-Your seals as clickable slots: click to cast, the active seal shows its **remaining time** and **flashes before it runs out** (optional sound). In combat you get a **"NO SEAL!" warning**, and a **Judgement button** glows when Judgement is ready. Supports every WoW Forever seal including **Seal of Fury**, 1–7 slots, horizontal or vertical. **Retribution with Unsealed Wrath:** the seal slots show your echo stacks (up to 3, also in combat), a **swap hint** tells you when to switch seals to release them, and a **swing bar** in your seal's color shows your next swing. Choose your warning sound or use your own `Warnton.ogg`. Minimap button and an entry under Esc > Options > AddOns. Type `/seals` in game (`/seals help` for all commands). Language follows your game client or can be set to German/English. Copy the **`SiegelHelfer`** folder into `Interface\AddOns`. Help, bugs & ideas: **[Discord](https://discord.gg/uEaAeNwx8R)**.
+**New in 1.4.0: a smooth seal arc next to your character** (left or right, mirrored) with the remaining time, the swing timer inside, the Echo with stacks and two clickable seals (main seal in the middle, switch seal on top); exact seal time in combat, hits detected from the target's combat events, an optional seal pair by weapon speed and a chime with its own volume. The seal bar can be turned off. Your seals as clickable slots: click to cast, the active seal shows its **remaining time** and **flashes before it runs out** (optional sound). In combat you get a **"NO SEAL!" warning**, and a **Judgement button** glows when Judgement is ready. Supports every WoW Forever seal including **Seal of Fury**, 1–7 slots, horizontal or vertical. **Retribution with Unsealed Wrath:** the seal slots show your echo stacks (up to 3, also in combat), a **swap hint** tells you when to switch seals to release them, and a **swing bar** in your seal's color shows your next swing. Choose your warning sound or use your own `Warnton.ogg`. Minimap button and an entry under Esc > Options > AddOns. Type `/seals` in game (`/seals help` for all commands). Language follows your game client or can be set to German/English. Copy the **`SiegelHelfer`** folder into `Interface\AddOns`. Help, bugs & ideas: **[Discord](https://discord.gg/uEaAeNwx8R)**.
 
 ## Projekt
 

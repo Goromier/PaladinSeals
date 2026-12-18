@@ -1,5 +1,5 @@
 ------------------------------------------------------------
--- Siegel-Helfer / Paladin Seals 1.3.0 – Goromier
+-- Siegel-Helfer / Paladin Seals 1.4.0 – Goromier
 -- Siegel-Slots fuer den Paladin (WoW Forever):
 --  * 1 bis 7 Slots, waagerecht oder senkrecht, Klick wirkt das Siegel
 --  * Restlaufzeit nur am aktiven Siegel, erst NACH dem Wirken
@@ -8,17 +8,31 @@
 --  * Richturteil-Knopf mit Abklingzeit, leuchtet wenn bereit
 --  * NEU 1.1.0: Stapel von "Entfesselter Zorn" (Echo-Buffs) am Siegel,
 --    Hinweis zum Wechseln bei vollen Stapeln und zum Zurueckwechseln
+--  * NEU 1.4.0: genaue Siegelzeit im Kampf (Dauer-Objekt vom Spiel),
+--    Treffer ueber die Kampfmeldungen des Ziels, Siegel-Paar nach
+--    Waffentempo, Glocke mit einstellbarer Lautstaerke
+--  * NEU 1.4.0: Siegel-Bogen neben der Figur (links oder rechts), mit
+--    Schwungtimer und klickbarem Haupt- und Wechsel-Siegel
 -- Befehl: /siegel oder /seals oeffnet das Menue (Kurzform /sh), /siegel hilfe
 ------------------------------------------------------------
 local ADDON, ns = ...
-local VERSION = "1.3.0"
+local VERSION = "1.4.0"
+-- Optik: "bogen" = Siegel-Bogen neben der Figur + Siegel-Leiste (beides abschaltbar),
+-- "klassik" = nur die Siegel-Slots
+local STYLE = "bogen"
+local TEST_NAME_DE, TEST_NAME_EN = nil, nil   -- Test-Addons: Zusatz im Namen
 
 -- Sprache: CLIENT_DE = Sprache des Spiels (fuer Zaubernamen zum Wirken),
 -- IS_DE = Anzeigesprache des Addons (automatisch oder selbst gewaehlt)
 local CLIENT_DE = (GetLocale() == "deDE")
 local IS_DE = CLIENT_DE
 local function L(de, en) return IS_DE and de or en end
-local function AddonName() return L("Siegel-Helfer", "Paladin Seals") end
+local function AddonName()
+  local n = L("Siegel-Helfer", "Paladin Seals")
+  if TEST_NAME_DE then n = n .. " " .. L(TEST_NAME_DE, TEST_NAME_EN) end
+  return n
+end
+local ADDON_PATH = "Interface\\AddOns\\SiegelHelfer\\"
 
 local MAX_SLOTS   = 7
 local DEFAULT_DUR = 30          -- Ersatzwert, bis die echte Dauer gelesen wurde
@@ -39,6 +53,12 @@ local DEFAULTS = {
   soundKind  = "raid",      -- NEU 1.3.0: welcher Ton
   stacks     = true,        -- NEU 1.1.0: Stapel von Entfesselter Zorn zeigen
   stackAt    = 3,           -- ab so vielen Stapeln zum Wechseln raten
+  wsPlan     = false,       -- NEU 1.4.0: Siegel-Paar nach Waffentempo
+  volume     = 0.7,         -- NEU 1.4.0: Lautstaerke der Glocke (0.1 - 1)
+  hud        = true,        -- NEU 1.4.0: Siegel-Bogen anzeigen
+  bar        = true,        -- NEU 1.4.0: Siegel-Leiste anzeigen
+  hudRight   = false,       -- NEU 1.4.0: Bogen rechts statt links (gespiegelt)
+  hudScale   = 1,           -- NEU 1.4.0: Groesse des Bogens
 }
 
 ------------------------------------------------------------
@@ -104,6 +124,7 @@ local SOUNDS = {
   { key = "ready",  de = "Bereitschaft",  en = "Ready check",  kit = SK.READY_CHECK or 8960 },
   { key = "alarm",  de = "Wecker",        en = "Alarm clock",  kit = SK.ALARM_CLOCK_WARNING_3 or 12889 },
   { key = "tell",   de = "Flüstern",      en = "Whisper",      kit = SK.TELL_MESSAGE or 3081 },
+  { key = "glocke", de = "Glocke",        en = "Chime", file = true },   -- NEU 1.4.0, mit Lautstaerke
   { key = "custom", de = "eigene Datei",  en = "custom file" },
 }
 local CUSTOM_FILES = { "Warnton.ogg", "Warnton.mp3", "Warnton.wav" }
@@ -238,13 +259,14 @@ local function ReadSealAura()
     if not a then break end
     local key = MatchAura(a)
     if key then
-      local ex, du
+      local ex, du, iid
       pcall(function()
         if a.duration and a.duration > 0 and a.expirationTime and a.expirationTime > GetTime() then
           ex, du = a.expirationTime + 0, a.duration + 0
         end
       end)
-      return key, ex, du
+      pcall(function() if type(a.auraInstanceID) == "number" then iid = a.auraInstanceID + 0 end end)
+      return key, ex, du, iid
     end
   end
 end
@@ -278,6 +300,94 @@ local judgeCast
 
 local function Clear()
   state.key, state.exp, state.warned = nil, nil, false
+  state.iid, state.exact, state.durObj = nil, nil, nil
+end
+
+------------------------------------------------------------
+-- NEU 1.4.0: Genaue Siegelzeit auch im Kampf.
+-- Jeder Buff hat eine Instanz-Nummer. Kennt das Addon die des Siegels,
+-- gibt das Spiel dazu ein "Dauer-Objekt" heraus (C_UnitAuras.GetAuraDuration).
+-- Sind dessen Zahlen lesbar, stimmt die Restzeit genau; sind sie im Kampf
+-- geheim, zeichnet das Spiel die Uhr am Slot selbst. Ausserdem meldet das
+-- Spiel, wenn genau diese Instanz verschwindet (Siegel weg).
+-- Die Nummer kommt ausserhalb des Kampfes aus der Buff-Liste, im Kampf aus
+-- dem ersten neuen Buff kurz nach dem eigenen Siegel-Wirken.
+------------------------------------------------------------
+local isSecretFn = (type(issecretvalue) == "function") and issecretvalue or function() return false end
+local function pl(v)
+  if v == nil then return nil end
+  local ok, sec = pcall(isSecretFn, v)
+  if ok and sec then return nil end
+  return v
+end
+
+local function DurObj(iid)
+  if not (iid and CUA and CUA.GetAuraDuration) then return nil end
+  local ok, o = pcall(CUA.GetAuraDuration, "player", iid)
+  if ok and o ~= nil then return o end
+end
+
+-- Lesbare Endzeit und Dauer aus dem Dauer-Objekt (nil, wenn geheim)
+local function DurTimes(o)
+  local function call(name)
+    local f = o and o[name]
+    if type(f) ~= "function" then return nil end
+    local ok, v = pcall(f, o)
+    v = ok and pl(v) or nil
+    return type(v) == "number" and v or nil
+  end
+  local total = call("GetTotalDuration") or call("GetDuration")
+  local endT = call("GetEndTime") or call("GetExpirationTime")
+  if not endT then
+    local st = call("GetStartTime")
+    if st and total then endT = st + total end
+  end
+  if not endT then
+    local rem = call("GetRemainingDuration") or call("GetRemaining")
+    if rem then endT = GetTime() + rem end
+  end
+  if endT and total and total > 0 and endT > GetTime() then return endT, total end
+  return nil
+end
+
+-- Kandidat aus UNIT_AURA: ein neuer Buff kurz nach dem Siegel-Wirken
+local function TryBind(info)
+  if state.iid or not state.key or GetTime() > (state.bindUntil or 0) then return end
+  if type(info) ~= "table" or pl(info) == nil then return end
+  -- gleiches Siegel erneuert: das Spiel aktualisiert oft die alte Instanz
+  local upd = pl(info.updatedAuraInstanceIDs)
+  if state.prevIid and type(upd) == "table" then
+    for _, id in ipairs(upd) do
+      if pl(id) == state.prevIid then state.iid, state.bindUntil = state.prevIid, nil; return end
+    end
+  end
+  local added = pl(info.addedAuras)
+  if type(added) ~= "table" then return end
+  for _, a in ipairs(added) do
+    local okA, iid, sid = pcall(function() return pl(a.auraInstanceID), pl(a.spellId) end)
+    if okA and type(iid) == "number" then
+      local isSeal = nil
+      if type(sid) == "number" then
+        isSeal = false
+        for _, id in ipairs(SEALS[state.key].ids) do if id == sid then isSeal = true end end
+      end
+      if isSeal ~= false then            -- passt, oder im Kampf nicht pruefbar
+        state.iid, state.bindUntil = iid, nil
+        return
+      end
+    end
+  end
+end
+
+-- Ist das gemerkte Siegel verschwunden? (Instanz in removedAuraInstanceIDs)
+local function SealRemoved(info)
+  if not state.iid or type(info) ~= "table" or pl(info) == nil then return false end
+  local rem = pl(info.removedAuraInstanceIDs)
+  if type(rem) ~= "table" then return false end
+  for _, id in ipairs(rem) do
+    if pl(id) == state.iid then return true end
+  end
+  return false
 end
 
 local function SetSeal(key, exp, dur)
@@ -289,9 +399,10 @@ end
 
 local function Rescan()
   local now = GetTime()
-  local key, ex, du = ReadSealAura()
+  local key, ex, du, iid = ReadSealAura()
   if key then
     if du then LearnDur(key, du) end
+    if iid then state.iid = iid end
     if ex then
       SetSeal(key, ex, du)
     elseif key ~= state.key or not state.exp then
@@ -309,6 +420,7 @@ end
 
 -- In WoW Forever verbraucht Richturteil das Siegel NICHT mehr,
 -- deshalb zaehlt hier nur das Wirken eines Siegels.
+local lastAuraInfo, lastAuraAt     -- NEU 1.4.0: Aura kann vor der Wirk-Meldung kommen
 local function OnCast(spellID)
   local n = SpellName(spellID)
   if not n then return end
@@ -319,8 +431,12 @@ local function OnCast(spellID)
   end)
   if key then
     local d = SealDur(key)
+    state.prevIid = (state.key == key) and state.iid or nil
     state.castAt = GetTime()
     SetSeal(key, GetTime() + d, d)
+    state.iid, state.exact = nil, nil          -- NEU 1.4.0: neue Instanz binden
+    state.bindUntil = GetTime() + 1.0
+    if lastAuraInfo and GetTime() - (lastAuraAt or 0) < 0.4 then TryBind(lastAuraInfo) end
   end
 end
 
@@ -460,11 +576,64 @@ local function AuraKind(info)
   return nil
 end
 
-local swingAt, swingKey, auraAt, auraKind
+local auraAt, auraKind
 local function MatchSwing(key, kind)
-  if kind == "remove" then CountHit(key, false); return false end   -- nur ausgeloest, nichts gespeichert
+  if kind == "remove" then CountHit(key, false); return end   -- nur ausgeloest, nichts gespeichert
   CountHit(key, true)
-  return true
+end
+
+------------------------------------------------------------
+-- NEU 1.4.0: Hat der Schlag getroffen? Das Ziel meldet jeden Treffer,
+-- Fehlschlag, jedes Ausweichen und Parieren (UNIT_COMBAT). Dazu kommt wie
+-- bisher die Aura-Aenderung kurz nach dem Schlag. Regeln:
+--   * Ziel meldet Treffer            -> Stapel zaehlen
+--   * Ziel meldet nur Verfehlen o.ae. -> nichts zaehlen
+--   * Ziel meldet nichts (z. B. kein Ziel): wie 1.3.0 ueber die Aura-Aenderung
+-- Hinweis: Das Ziel meldet auch Schlaege anderer Spieler, ein Treffer geht vor.
+------------------------------------------------------------
+local hits = {}
+local HIT_WIN = 0.35
+local AVOID = { MISS = true, DODGE = true, PARRY = true, EVADE = true, IMMUNE = true, DEFLECT = true }
+local lastVerdict
+
+local function OnTargetCombat(action, school)
+  action, school = pl(action), pl(school)
+  if type(action) ~= "string" then return end
+  if type(school) == "number" and school ~= 1 then return end   -- nur koerperlich (Nahkampf)
+  local landed = (action == "WOUND" or action == "BLOCK")
+  if not landed and not AVOID[action] then return end
+  local now = GetTime()
+  hits[#hits + 1] = { at = now, landed = landed }
+  while #hits > 0 and now - hits[1].at > 2 do table.remove(hits, 1) end
+end
+
+local function Verdict(at)
+  local landed, avoided
+  for _, h in ipairs(hits) do
+    if math.abs(h.at - at) <= HIT_WIN then
+      if h.landed then landed = true else avoided = true end
+    end
+  end
+  return (landed and "hit") or (avoided and "avoided") or nil
+end
+
+local pend      -- offener Schlag: { at, key, aura = Art der Aura-Aenderung }
+local function Resolve(force)
+  local p = pend
+  if not p then return end
+  local now = GetTime()
+  local v = Verdict(p.at)
+  if v == "hit" then
+    pend = nil; lastVerdict = "hit"
+    MatchSwing(p.key, p.aura or "store")
+  elseif v == "avoided" then
+    pend = nil; lastVerdict = "avoided"
+  elseif p.aura and (force or now - p.at >= HIT_WIN) then
+    pend = nil; lastVerdict = "aura"
+    MatchSwing(p.key, p.aura)
+  elseif force or now - p.at > SWING_WINDOW then
+    pend = nil; lastVerdict = "none"
+  end
 end
 
 local function OnSwing(swingType)
@@ -473,34 +642,88 @@ local function OnSwing(swingType)
   local st = plain(swingType)
   if st ~= nil and st ~= (types.MainHand or 0) and st ~= (types.OffHand or 1) then return end
   local now = GetTime()
-  swingAt, swingKey = now, state.key
+  if pend then Resolve(true) end
+  pend = { at = now, key = state.key }
   if auraAt and now - auraAt <= SWING_LEAD then
-    local kind = auraKind
+    pend.aura = auraKind
     auraAt, auraKind = nil, nil
-    if MatchSwing(swingKey, kind) then swingAt = nil end
   end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(HIT_WIN + 0.05, function() Resolve(false) end)
+    C_Timer.After(SWING_WINDOW + 0.05, function() Resolve(true) end)
+  end
+  Resolve(false)
 end
 
 local function OnEchoAura(info)
   if not db.stacks then return end
   local now = GetTime()
   local kind = AuraKind(info)
-  if swingAt and now - swingAt <= SWING_WINDOW then
-    if MatchSwing(swingKey, kind) then swingAt = nil end
+  if pend and now - pend.at <= SWING_WINDOW then
+    if kind and not pend.aura then pend.aura = kind end
+    if not kind and not pend.aura then pend.aura = "store" end
+    Resolve(false)
   else
-    swingAt, auraAt, auraKind = nil, now, kind
+    auraAt, auraKind = now, kind
   end
   ScanEchoes()
 end
 
 local function ResetEchoes()
   wipe(echo)
-  swingAt, swingKey, auraAt, auraKind = nil, nil, nil, nil
+  pend, auraAt, auraKind = nil, nil, nil
+  wipe(hits)
   state.swapFrom, state.backTo = nil, nil
 end
 
 -- Auf welches Siegel wechseln, um die Stapel von key auszuloesen?
+-- NEU 1.4.0: Siegel-Paar nach Waffentempo (Option "wsPlan").
+-- Langsame Waffen profitieren von Befehl, schnelle von Rechtschaffenheit:
+--   bis 2.5 Sek.: Rechtschaffenheit 3 Stapel, dann 1 Schlag Furor
+--   2.6 - 3.2   : Rechtschaffenheit 2 Stapel, dann 1 Schlag Befehl
+--   ab 3.3      : Befehl 3 Stapel, dann 1 Schlag Rechtschaffenheit
+local WS_PLANS = {
+  { max = 2.55, keep = "recht",  n = 3, swap = "furor" },
+  { max = 3.25, keep = "recht",  n = 2, swap = "befehl" },
+  { max = 99,   keep = "befehl", n = 3, swap = "recht" },
+}
+local weaponSpeed, weaponSrc
+local function ReadWeaponSpeed()
+  local sp, src
+  if C_TooltipInfo and C_TooltipInfo.GetInventoryItem then
+    pcall(function()
+      local data = C_TooltipInfo.GetInventoryItem("player", 16)
+      local label = (WEAPON_SPEED or "Speed"):lower()
+      for _, line in ipairs(data and data.lines or {}) do
+        for _, txt in ipairs({ line.leftText, line.rightText }) do
+          if type(txt) == "string" and txt:lower():find(label, 1, true) then
+            local num = txt:match("(%d+[%.,]%d+)")
+            if num then sp = tonumber((num:gsub(",", "."))); src = "tooltip" end
+          end
+        end
+      end
+    end)
+  end
+  if not sp then
+    local ok, v = pcall(UnitAttackSpeed, "player")
+    v = ok and plain(v) or nil
+    if type(v) == "number" and v > 0 then sp, src = v, "attack" end
+  end
+  if sp then weaponSpeed, weaponSrc = math.floor(sp * 100 + 0.5) / 100, src end
+end
+local function WsPlan()
+  if not (db and db.wsPlan and weaponSpeed) then return nil end
+  for _, p in ipairs(WS_PLANS) do
+    if weaponSpeed <= p.max then
+      if SEALS[p.keep].known and SEALS[p.swap].known then return p end
+      return nil
+    end
+  end
+end
+
 local function NextSeal(key)
+  local plan = WsPlan()
+  if plan and key == plan.keep then return plan.swap end
   local p = PARTNER[key]
   if p and SEALS[p].known then return p end
   for i = 1, db.count do
@@ -535,6 +758,8 @@ holder:SetClampedToScreen(true)
 holder:Hide()
 
 local ToggleMenu        -- wird weiter unten gesetzt
+local Hud, HudLayout    -- Siegel-Bogen (weiter unten), bei "klassik" nil
+local HudCombatStart, HudCombatEnd
 local SetLanguage       -- wird weiter unten gesetzt
 
 local handle = CreateFrame("Frame", nil, holder)
@@ -688,7 +913,8 @@ local function PipRect(size, p)
   return 4 + (p - 1) * (pw + 2), pw, ph
 end
 
-local function BuildNative(b, key, size)
+local function BuildNative(b, key, size, prefix)
+  prefix = prefix or "SiegelHelferEcho"
   local s = SEALS[key]
   if not s.echo then return nil end
   local ok, c = pcall(CreateFrame, "AuraContainer", nil, b.pipHost, "CustomAuraContainerTemplate")
@@ -738,8 +964,8 @@ local function BuildNative(b, key, size)
         end,
       })
     end
-    slot("SiegelHelferEchoA" .. key, function(button) pip(button, 1); fromStacks(button, 2) end)
-    slot("SiegelHelferEchoB" .. key, function(button) fromStacks(button, 3) end)
+    slot(prefix .. "A" .. key, function(button) pip(button, 1); fromStacks(button, 2) end)
+    slot(prefix .. "B" .. key, function(button) fromStacks(button, 3) end)
     c:SetEnabled(true)
   end)
   if not okB then
@@ -825,10 +1051,14 @@ local function Layout()
   end
   if db.vertical then holder:SetSize(size, total) else holder:SetSize(total, size) end
   if db.locked then handle:Hide() else handle:Show() end
+  -- Siegel-Leiste ein-/ausschaltbar (der Bogen bleibt)
+  if STYLE ~= "klassik" and db.bar == false then holder:Hide() else holder:Show() end
   RefreshNative()
+  if HudLayout then pcall(HudLayout) end
 end
 
 local function ApplySlots()
+  if HudLayout then pcall(HudLayout) end
   for i, b in ipairs(slots) do
     local key = db.slots[i]
     if not SEALS[key] then key = DEFAULTS.slots[i]; db.slots[i] = key end
@@ -849,7 +1079,7 @@ end
 local function ClearCD(b)
   if b.cdOn then
     if b.cd.Clear then b.cd:Clear() else b.cd:SetCooldown(0, 0) end
-    b.cdOn, b.cdExp = nil, nil
+    b.cdOn, b.cdExp, b.cdIid = nil, nil, nil
   end
 end
 
@@ -858,11 +1088,22 @@ local function SoundIndex()
   return 1
 end
 
+local function VolStep()
+  return math.max(1, math.min(10, math.floor((db.volume or 0.7) * 10 + 0.5))) * 10
+end
+
 local function PlaySoundNow()
   local snd = SOUNDS[SoundIndex()]
+  if snd.key == "glocke" then
+    -- eigene Tondatei je Lautstaerke (10 % - 100 %), so haengt sie nicht an der Spiel-Lautstaerke
+    local ok, will = pcall(PlaySoundFile, ADDON_PATH .. "Sounds\\Glocke_" .. VolStep() .. ".ogg", "Master")
+    if ok and will then return true end
+    pcall(PlaySound, SOUNDS[1].kit, "Master")
+    return false
+  end
   if snd.key == "custom" then
     for _, f in ipairs(CUSTOM_FILES) do
-      local ok, will = pcall(PlaySoundFile, "Interface\\AddOns\\SiegelHelfer\\" .. f, "Master")
+      local ok, will = pcall(PlaySoundFile, ADDON_PATH .. f, "Master")
       if ok and will then return true end
     end
     pcall(PlaySound, SOUNDS[1].kit, "Master")    -- Datei fehlt: Raid-Warnung
@@ -967,8 +1208,27 @@ end
 local swapShown = false
 local echoScanAt = 0
 
+local exactAt = 0
+-- NEU 1.4.0: genaue Restzeit aus dem Dauer-Objekt (5x pro Sekunde)
+local function ExactUpdate(now)
+  if now < exactAt then return end
+  exactAt = now + 0.2
+  if not (state.key and state.iid) then state.durObj = nil; return end
+  local o = DurObj(state.iid)
+  state.durObj = o
+  if not o then return end
+  local endT, total = DurTimes(o)
+  if endT then
+    if not state.exp or math.abs(endT - state.exp) > 0.05 then state.exp, state.dur = endT, total end
+    if not state.exact then LearnDur(state.key, total) end
+    state.exact = true
+  end
+end
+
+
 local function Draw()
   local now = GetTime()
+  ExactUpdate(now)
   local rem
   if state.key and state.exp then
     rem = state.exp - now
@@ -978,6 +1238,7 @@ local function Draw()
   -- Stapel von Entfesselter Zorn (5x pro Sekunde nachfragen, sonst bei UNIT_AURA)
   if db.stacks and now >= echoScanAt then
     echoScanAt = now + 0.2
+    Resolve(false)                -- offenen Schlag auswerten (falls kein Timer kam)
     ScanEchoes()
   end
   local E = {}
@@ -1010,9 +1271,15 @@ local function Draw()
         b.icon:SetAlpha(1)
         b.time:SetTextColor(1, 1, 1)
       end
-      if b.cdExp ~= state.exp then
+      if state.durObj and not state.exact and b.cd.SetCooldownFromDurationObject then
+        -- Zahlen geheim: das Spiel zeichnet die Uhr selbst genau
+        if b.cdIid ~= state.iid then
+          if pcall(b.cd.SetCooldownFromDurationObject, b.cd, state.durObj) then b.cdOn = true end
+          b.cdIid, b.cdExp = state.iid, state.exp
+        end
+      elseif b.cdExp ~= state.exp or b.cdIid then
         if pcall(b.cd.SetCooldown, b.cd, state.exp - state.dur, state.dur) then b.cdOn = true end
-        b.cdExp = state.exp
+        b.cdExp, b.cdIid = state.exp, nil
       end
     else
       -- nicht aktiv: gedimmt, keine Zeit, kein Blinken
@@ -1038,9 +1305,11 @@ local function Draw()
     state.backTo = nil
   end
   local hintKey, hintText
+  local plan = WsPlan()
+  local need = (plan and state.key == plan.keep) and plan.n or db.stackAt
   if db.stacks and rem then
     local e = E[state.key]
-    if e and e.n and e.n >= db.stackAt then
+    if e and e.n and e.n >= need then
       hintKey = NextSeal(state.key)
       state.swapFrom = state.key
       state.backTo = nil
@@ -1068,6 +1337,7 @@ local function Draw()
     swapTxt:Hide()
     swapShown = false
   end
+  if Hud then Hud(now, rem, E, hintKey, hintText, testing) end
 
   -- Warnton einmal pro Siegel, wenn das Blinken beginnt
   -- (bei der Vorschau nur, wenn der Ton eingeschaltet ist – wie im Spiel)
@@ -1117,12 +1387,444 @@ local function Draw()
 end
 
 local elapsed = 0
-holder:SetScript("OnUpdate", function(_, e)
+local driver = CreateFrame("Frame")       -- zeichnet auch, wenn die Leiste aus ist
+driver:Hide()
+driver:SetScript("OnUpdate", function(_, e)
   elapsed = elapsed + e
   if elapsed < 0.05 then return end
   elapsed = 0
   Draw()
 end)
+
+
+------------------------------------------------------------
+-- NEU 1.4.0: Siegel-Bogen (STYLE "bogen")
+-- Weicher, leuchtender Bogen links neben der Figur in der Farbe des
+-- Siegels (eigene Grafiken im Ordner Textures, keine Einzelstuecke).
+-- Er leert sich von oben, ein Funke sitzt am Kopf. Innen laeuft der
+-- Schwungtimer als duenner Bogen mit. Dazu Siegel-Symbol mit grosser
+-- Restzeit, Echo-Symbol mit Restzeit des Echos und Stapel-Quadrate.
+-- Beim Wechsel-Hinweis leuchtet der Bogen blau, das naechste Siegel
+-- erscheint an der Spitze. Komplett eigener Code.
+------------------------------------------------------------
+if STYLE ~= "klassik" then
+  local TEX = ADDON_PATH .. "Textures\\"
+  -- Geometrie der Grafiken (128 x 256): Kreismitte (162|128), Radius 150,
+  -- Bogen von 128 Grad (oben) bis 232 Grad (unten), Schwung innen Radius 141
+  local TW, TH, TCX, TCY, TR = 128, 256, 162, 128, 150
+  local A_TOP, A_BOT = math.rad(128), math.rad(232)
+
+  local hud = CreateFrame("Frame", "SiegelHelferHUD", UIParent)
+  hud:SetMovable(true)
+  hud:SetClampedToScreen(true)
+  hud:SetFrameStrata("MEDIUM")
+  hud:Hide()
+  local origin = CreateFrame("Frame", nil, hud)        -- Kreismitte = Figur
+  origin:SetSize(1, 1)
+
+  hud.bg = hud:CreateTexture(nil, "BACKGROUND")
+  hud.bg:SetAllPoints()
+  hud.bg:SetColorTexture(0.1, 0.25, 0.5, 0.25)
+  hud.lbl = hud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  hud.lbl:SetPoint("BOTTOM", hud, "TOP", 0, 2)
+  hud:RegisterForDrag("LeftButton")
+  hud:SetScript("OnDragStart", function(self) if not db.locked and not InCombatLockdown() then self:StartMoving() end end)
+  hud:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local p, _, rp, x, y = self:GetPoint()
+    db.hudPoint = { p, rp, x, y }
+  end)
+  hud:SetScript("OnMouseUp", function(_, btn)
+    if btn == "RightButton" and ToggleMenu then ToggleMenu() end
+  end)
+
+  local function ArcTex(file, layer, sub, add)
+    local t = origin:CreateTexture(nil, layer, nil, sub)
+    t:SetTexture(TEX .. file)
+    if add then pcall(t.SetBlendMode, t, "ADD") end
+    return t
+  end
+  local track = ArcTex("ArcCore", "BACKGROUND", 1)
+  local glow  = ArcTex("ArcGlow", "BORDER", 0, true)
+  local fill  = ArcTex("ArcFill", "ARTWORK", 0)
+  local swTrack = ArcTex("ArcSwing", "BACKGROUND", 2)
+  local swFill  = ArcTex("ArcSwing", "ARTWORK", 1, true)
+  local function Spark(file)
+    local t = origin:CreateTexture(nil, "OVERLAY")
+    t:SetTexture(TEX .. file)
+    pcall(t.SetBlendMode, t, "ADD")
+    return t
+  end
+  -- Funke und Leuchten: Grafiken mit Higgsfield erstellt
+  local halo, spark, swSpark = Spark("Glow"), Spark("Spark"), Spark("Spark")
+
+  -- Symbol mit duennem dunklen Rahmen und grosser Zahl
+  local function Icon(parent, secureName)
+    local f
+    if secureName then
+      -- klickbar: wirkt das Siegel (sichere Vorlage, im Kampf nicht aenderbar)
+      f = CreateFrame("Button", secureName, parent, "SecureActionButtonTemplate")
+      f:RegisterForClicks("AnyUp", "AnyDown")
+      f:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+      f:SetScript("OnEnter", function(self)
+        local s = self.key and SEALS[self.key]
+        if not s then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(ShowName(s), 1, 0.82, 0)
+        GameTooltip:AddLine(L("Klick: Siegel wirken", "Click: cast seal"), 1, 1, 1)
+        GameTooltip:AddLine(self.role == "swap" and L("Wechsel-Siegel (oben am Bogen)", "Switch seal (top of the arc)")
+                            or L("Haupt-Siegel (Mitte)", "Main seal (middle)"), 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+      end)
+      f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    else
+      f = CreateFrame("Frame", nil, parent)
+    end
+    f.border = f:CreateTexture(nil, "BACKGROUND")
+    f.border:SetPoint("TOPLEFT", -1, 1)
+    f.border:SetPoint("BOTTOMRIGHT", 1, -1)
+    f.border:SetColorTexture(0, 0, 0, 0.9)
+    -- goldener Zierrahmen (mit Higgsfield erstellt) ueber dem Symbol
+    f.frame = f:CreateTexture(nil, "OVERLAY", nil, -1)
+    f.frame:SetTexture(TEX .. "Frame")
+    f.frame:SetPoint("TOPLEFT", -4, 4)
+    f.frame:SetPoint("BOTTOMRIGHT", 4, -4)
+    f.glow = f:CreateTexture(nil, "BACKGROUND", nil, -1)
+    f.glow:SetPoint("TOPLEFT", -5, 5)
+    f.glow:SetPoint("BOTTOMRIGHT", 5, -5)
+    f.glow:SetColorTexture(0, 0, 0, 0)
+    f.icon = f:CreateTexture(nil, "ARTWORK")
+    f.icon:SetAllPoints()
+    f.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    f.txt = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.txt:SetPoint("CENTER", 0, 0)
+    if not secureName then f:Hide() end
+    return f
+  end
+  local sealIc, echoIc, nextIc = Icon(origin, "SiegelHelferHUDMain"), Icon(origin), Icon(origin, "SiegelHelferHUDSwap")
+  sealIc.role, nextIc.role = "main", "swap"
+
+  -- Haupt-Siegel (Mitte) und Wechsel-Siegel (oben). Fest bis zum naechsten
+  -- Umbau ausserhalb des Kampfes: Haupt = Plan nach Waffentempo oder Slot 1,
+  -- Wechsel = das Siegel, auf das der Hinweis wechselt.
+  local hudPending
+  local function HudKeys()
+    local plan = WsPlan()
+    if plan then return plan.keep, plan.swap end
+    local main = db.slots[1]
+    return main, NextSeal(main)
+  end
+  local function ApplyHudSpells()
+    if InCombatLockdown() then hudPending = true; return end
+    local main, swap = HudKeys()
+    for _, b in ipairs({ { sealIc, main }, { nextIc, swap } }) do
+      local f, key = b[1], b[2]
+      f.key = key
+      local s = key and SEALS[key]
+      f:SetAttribute("type", "spell")
+      f:SetAttribute("spell", s and s.name or nil)
+      if s then f.icon:SetTexture(s.icon or s.tex) end
+    end
+  end
+  local note = origin:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+
+  -- Stapel-Quadrate (eigene Zaehlung) und Platz fuer die vom Spiel gezeichneten Punkte
+  local pipHost = CreateFrame("Frame", nil, origin)
+  local hudPip = { pipHost = pipHost, natives = {}, cache = {} }
+  local squares = {}
+  for p = 1, ECHO_MAX do squares[p] = pipHost:CreateTexture(nil, "ARTWORK") end
+
+  local geo = {}
+  -- Seite: links (Standard) oder rechts = alles waagerecht gespiegelt
+  local function SX() return (db and db.hudRight) and -1 or 1 end
+  local function Pos(a, r) return math.cos(a) * r * SX(), math.sin(a) * r end
+  local function TC(t, top)
+    if SX() < 0 then t:SetTexCoord(1, 0, top, 1) else t:SetTexCoord(0, 1, top, 1) end
+  end
+
+  -- Bogen-Grafik von unten bis zum Anteil f (0..1) zeigen; der Bogen
+  -- steigt von unten nach oben stetig an, deshalb reicht ein Zuschnitt.
+  local function Crop(t, f)
+    local k = geo.k
+    if f <= 0 then t:Hide(); return end
+    f = math.min(1, f)
+    local a = A_BOT + (A_TOP - A_BOT) * f
+    local topY = (f >= 1) and 0 or math.max(0, math.min(TH, TCY - math.sin(a) * TR))
+    local h = TH - topY
+    if h < 1 then t:Hide(); return end
+    TC(t, topY / TH)
+    t:SetSize(TW * k, h * k)
+    t:Show()
+  end
+  local function PlaceArc(t)
+    local k = geo.k
+    t:ClearAllPoints()
+    local x = (SX() < 0) and (TCX - TW) * k or -TCX * k
+    t:SetPoint("BOTTOMLEFT", origin, "CENTER", x, -(TH - TCY) * k)
+  end
+
+  HudLayout = function()
+    if not db then return end
+    if InCombatLockdown() then hudPending = true; return end
+    hudPending = nil
+    local s = db.hudScale or 1
+    local R = 120 * s
+    local k = R / TR
+    local isz = math.floor(40 * s + 0.5)
+    geo.R, geo.s, geo.isz, geo.k, geo.rs = R, s, isz, k, R * 141 / TR
+    local W, H = R * 0.75 + 30 * s, 2 * R * 0.85
+    hud:SetSize(W, H)
+    origin:ClearAllPoints()
+    local sx = SX()
+    if sx < 0 then origin:SetPoint("CENTER", hud, "RIGHT", -(R + 12 * s), 0)
+    else origin:SetPoint("CENTER", hud, "LEFT", R + 12 * s, 0) end
+    if not hud.placed or hud.placedScale ~= s or hud.placedSide ~= sx then
+      hud:ClearAllPoints()
+      if db.hudPoint then
+        hud:SetPoint(db.hudPoint[1], UIParent, db.hudPoint[2], db.hudPoint[3], db.hudPoint[4])
+      else
+        hud:SetPoint("CENTER", UIParent, "CENTER", (W / 2 - R - 12 * s) * sx, -30)
+      end
+      hud.placed, hud.placedScale, hud.placedSide = true, s, sx
+    end
+    for _, t in ipairs({ track, glow, fill, swTrack, swFill }) do PlaceArc(t) end
+    TC(track, 0); track:SetSize(TW * k, TH * k)
+    TC(swTrack, 0); swTrack:SetSize(TW * k, TH * k)
+    track:SetVertexColor(0, 0, 0, 0.35)
+    swTrack:SetVertexColor(0, 0, 0, 0.2)
+    halo:SetSize(34 * s, 34 * s)
+    spark:SetSize(30 * s, 30 * s)
+    swSpark:SetSize(18 * s, 18 * s)
+    -- Symbole
+    for _, f in ipairs({ sealIc, echoIc, nextIc }) do
+      local sz = (f == sealIc) and isz or math.floor(isz * 0.8 + 0.5)
+      f:SetSize(sz, sz)
+      f.txt:SetFont(STANDARD_TEXT_FONT, math.floor(sz * 0.5), "THICKOUTLINE")
+      f:ClearAllPoints()
+    end
+    sealIc:SetPoint("CENTER", origin, "CENTER", (-R + 16 * s + isz * 0.5) * sx, 0)
+    if sx < 0 then echoIc:SetPoint("RIGHT", sealIc, "LEFT", -6 * s, 0)
+    else echoIc:SetPoint("LEFT", sealIc, "RIGHT", 6 * s, 0) end
+    local tx, ty = Pos(A_TOP, R)
+    nextIc:SetPoint("CENTER", origin, "CENTER", tx + isz * 0.55 * sx, ty + isz * 0.2)
+    local bx, by = Pos(A_BOT, R)
+    note:ClearAllPoints()
+    note:SetPoint("TOP", origin, "CENTER", bx, by - 10 * s)   -- unter dem unteren Ende des Bogens
+    note:SetFont(STANDARD_TEXT_FONT, math.floor(15 * s), "OUTLINE")
+    -- Stapel: Host so gross wie das Symbol, Punkte direkt darunter
+    local _, pw, ph = PipRect(isz, 1)
+    pipHost:SetSize(isz, isz)
+    pipHost:ClearAllPoints()
+    pipHost:SetPoint("BOTTOMLEFT", sealIc, "BOTTOMLEFT", 0, -(ph + 8))
+    for p, t in ipairs(squares) do
+      local x = PipRect(isz, p)
+      t:SetSize(pw, ph)
+      t:ClearAllPoints()
+      t:SetPoint("BOTTOMLEFT", pipHost, "BOTTOMLEFT", x, 3)
+    end
+    -- vom Spiel gezeichnete Punkte (je Echo ein Container, nur ausserhalb des Kampfes)
+    if not InCombatLockdown() then
+      for kk, c in pairs(hudPip.natives) do
+        if c then pcall(c.Hide, c); if c.SetEnabled then pcall(c.SetEnabled, c, false) end end
+        hudPip.natives[kk] = nil
+      end
+      if db.stacks and TalentKnown() then
+        for _, kk in ipairs(ORDER) do
+          if SEALS[kk].echo and SEALS[kk].known then
+            local id = kk .. ":" .. isz
+            local c = hudPip.cache[id]
+            if c == nil then
+              c = BuildNative(hudPip, kk, isz, "SiegelHelferHudEcho" .. isz) or false
+              hudPip.cache[id] = c
+            elseif c then
+              pcall(c.Show, c)
+              if c.SetEnabled then pcall(c.SetEnabled, c, true) end
+            end
+            hudPip.natives[kk] = c
+          end
+        end
+      end
+    end
+    ApplyHudSpells()
+    if db.locked then
+      hud:EnableMouse(false); hud.bg:Hide(); hud.lbl:Hide()
+    else
+      hud:EnableMouse(true); hud.bg:Show(); hud.lbl:Show()
+      hud.lbl:SetText(L("Bogen – ziehen", "Arc – drag"))
+    end
+  end
+
+  local function SetIcon(f, key)
+    local sl = key and SEALS[key]
+    if not sl then f:Hide(); return end
+    f.icon:SetTexture(sl.icon or sl.tex)
+    f:Show()
+  end
+
+  local function PlaceAt(t, a, r)
+    local x, y = Pos(a, r)
+    t:ClearAllPoints()
+    t:SetPoint("CENTER", origin, "CENTER", x, y)
+  end
+
+  -- Der Bogen enthaelt klickbare (sichere) Knoepfe: im Kampf darf er nicht
+  -- ein- oder ausgeblendet werden, deshalb dort nur durchsichtig.
+  local function HudVisible(want)
+    if InCombatLockdown() then
+      hud:SetAlpha(want and 1 or 0)
+    else
+      hud:SetAlpha(1)
+      if want then hud:Show() else hud:Hide() end
+    end
+  end
+  HudCombatStart = function()
+    if db and db.hud and not InCombatLockdown() then
+      if hudPending then HudLayout() end
+      hud:SetAlpha(1); hud:Show()
+    end
+  end
+  HudCombatEnd = function()
+    if hudPending then HudLayout() end
+  end
+
+  Hud = function(now, rem, E, hintKey, hintText, testing)
+    if not db.hud then HudVisible(false); return end
+    local fight = UnitAffectingCombat("player") and not UnitIsDeadOrGhost("player")
+    local noSeal = db.warnNoSeal and anyKnown and not rem and fight
+    if not (rem or noSeal or testing or not db.locked) then HudVisible(false); return end
+    if not geo.R then HudLayout() end
+    if not hud:IsShown() and InCombatLockdown() then return end
+    HudVisible(true)
+
+    -- Farbe: Siegel, blau beim Wechsel-Hinweis, rot kurz vor Ablauf / ohne Siegel
+    local c = SEAL_COL[state.key or ""] or { 1, 0.82, 0.3 }
+    local pulse = 0.5 + 0.5 * math.sin(now * 6)
+    local alpha = 1
+    if hintText then
+      c = { 0.3, 0.7, 1 }; alpha = 0.65 + 0.35 * pulse
+    elseif rem and rem <= db.flashAt then
+      c = { 1, 0.25, 0.1 }; alpha = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(now * 10))
+    elseif noSeal then
+      c = { 1, 0.1, 0.05 }; alpha = 0.35 + 0.65 * pulse
+    end
+
+    -- Bogen: Anteil Restzeit, leert sich von oben
+    local f = 0
+    if rem and state.dur and state.dur > 0 then f = math.max(0, math.min(1, rem / state.dur)) end
+    if noSeal then f = 1 end
+    if not rem and not noSeal and not db.locked then f = 0.6 end
+    Crop(fill, f); Crop(glow, f)
+    fill:SetVertexColor(c[1], c[2], c[3], alpha)
+    glow:SetVertexColor(c[1], c[2], c[3], 0.7 * alpha)
+    if f > 0.01 and not noSeal then
+      local a = A_BOT + (A_TOP - A_BOT) * f
+      PlaceAt(halo, a, geo.R); PlaceAt(spark, a, geo.R)
+      halo:SetVertexColor(c[1], c[2], c[3], 0.6 * alpha)
+      spark:SetVertexColor(1, 1, 1, 0.95)
+      halo:Show(); spark:Show()
+    else
+      halo:Hide(); spark:Hide()
+    end
+
+    -- Schwungtimer innen im Bogen: fuellt sich von unten bis zum naechsten Schlag
+    local sf
+    if db.swingBar then
+      if swing.start and swing.dur and now < swing.start + swing.dur then
+        sf = (now - swing.start) / swing.dur
+      elseif testing then
+        sf = (now % 2.6) / 2.6
+      end
+    end
+    if sf then
+      swTrack:Show()
+      Crop(swFill, sf)
+      local sc = hintText and { 0.45, 0.8, 1 } or { 1, 1, 1 }
+      swFill:SetVertexColor(sc[1], sc[2], sc[3], 0.85)
+      PlaceAt(swSpark, A_BOT + (A_TOP - A_BOT) * sf, geo.rs)
+      swSpark:SetVertexColor(sc[1], sc[2], sc[3], 0.9)
+      swSpark:Show()
+    else
+      swTrack:SetShown(db.swingBar and fight and true or false)
+      swFill:Hide(); swSpark:Hide()
+    end
+
+    -- Mitte: aktives Siegel mit Restzeit (Klick wirkt immer das Haupt-Siegel).
+    -- Oben: Wechsel-Siegel; laeuft es gerade, steht dort die Restzeit.
+    local function Timer(f)
+      if rem < db.flashAt then f.txt:SetFormattedText("%.1f", rem)
+      else f.txt:SetFormattedText("%d", math.ceil(rem)) end
+      if rem <= db.flashAt then f.txt:SetTextColor(1, 0.3, 0.2) else f.txt:SetTextColor(1, 1, 1) end
+    end
+    local function Look(f, key, bright)
+      local s = key and SEALS[key]
+      if s then f.icon:SetTexture(s.icon or s.tex) end
+      f.icon:SetDesaturated(false)
+      f.icon:SetVertexColor(bright and 1 or 0.55, bright and 1 or 0.55, bright and 1 or 0.55)
+      f.glow:SetColorTexture(0, 0, 0, 0)
+    end
+    local swapActive = rem and state.key == nextIc.key
+    if rem and not swapActive then
+      Look(sealIc, state.key, true); Timer(sealIc)
+    elseif noSeal then
+      Look(sealIc, sealIc.key, true)
+      sealIc.txt:SetText("!"); sealIc.txt:SetTextColor(1, 0.2, 0.1)
+    else
+      Look(sealIc, sealIc.key, false); sealIc.txt:SetText("")
+    end
+    if swapActive then
+      Look(nextIc, nextIc.key, true); Timer(nextIc)
+    else
+      Look(nextIc, nextIc.key, false); nextIc.txt:SetText("")
+    end
+
+    -- Echo: gespeichertes Siegel mit Restzeit des Echos, Quadrate je Stapel
+    local ek, e = nil, nil
+    if db.stacks then
+      e = state.key and E[state.key]
+      if e then ek = state.key else for kk, v in pairs(E) do ek, e = kk, v end end
+    end
+    local native = false
+    for _, cn in pairs(hudPip.natives) do if cn then native = true end end
+    native = native and not testing
+    if e and e.n then
+      SetIcon(echoIc, ek)
+      echoIc.txt:SetFormattedText("%d", math.max(0, math.ceil(e.exp - now)))
+      echoIc.txt:SetTextColor(0.75, 0.9, 1)
+      echoIc.glow:SetColorTexture(0.3, 0.7, 1, 0.5)
+    else
+      echoIc:Hide()
+    end
+    local n = e and e.n
+    for p, t in ipairs(squares) do
+      if native then
+        if n or TalentKnown() and db.stacks and rem then t:SetColorTexture(0, 0, 0, 0.7); t:Show() else t:Hide() end
+      elseif n then
+        if p <= n then t:SetColorTexture(1, 0.8, 0.35, 1) else t:SetColorTexture(0, 0, 0, 0.7) end
+        t:Show()
+      else
+        t:Hide()
+      end
+    end
+    pipHost:SetShown(rem and true or false)
+
+    -- Hinweis: das Symbol, auf das gewechselt werden soll, leuchtet blau
+    if hintKey then
+      for _, f in ipairs({ sealIc, nextIc }) do
+        if f.key == hintKey then
+          f.glow:SetColorTexture(0.3, 0.7, 1, 0.35 + 0.6 * pulse)
+          f.icon:SetVertexColor(1, 1, 1)
+        end
+      end
+    end
+    if hintText then
+      note:SetText(hintText); note:SetTextColor(0.45, 0.8, 1); note:SetAlpha(0.5 + 0.5 * pulse); note:Show()
+    elseif noSeal then
+      note:SetText(L("KEIN SIEGEL!", "NO SEAL!")); note:SetTextColor(1, 0.2, 0.1); note:SetAlpha(0.4 + 0.6 * pulse); note:Show()
+    else
+      note:Hide()
+    end
+  end
+end
 
 ------------------------------------------------------------
 -- Sprache: automatisch (Spielsprache) oder selbst gewaehlt
@@ -1216,6 +1918,7 @@ local function Check(parent, x, y, de, en, field, relayout)
       return
     end
     db[field] = self:GetChecked() and true or false
+    if field == "hudRight" then db.hudPoint = nil end   -- neue Seite: Standardplatz
     if relayout then Layout() end
     UpdateMenu()
   end)
@@ -1230,7 +1933,8 @@ local ROW_H = 38
 
 local function BuildMenu()
   menu = CreateFrame("Frame", "SiegelHelferMenu", UIParent)
-  menu:SetSize(350, 694)
+  local HUDV = (STYLE ~= "klassik")
+  menu:SetSize(350, 694 + 54 + (HUDV and 80 or 0))
   menu:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
   menu:SetFrameStrata("DIALOG")
   menu:SetMovable(true)
@@ -1339,6 +2043,20 @@ local function BuildMenu()
     function() db.soundKind = SOUNDS[(SoundIndex() - 2) % #SOUNDS + 1].key; PlaySoundNow(); UpdateMenu() end,
     function() db.soundKind = SOUNDS[SoundIndex() % #SOUNDS + 1].key; PlaySoundNow(); UpdateMenu() end)
 
+  -- NEU 1.4.0: Lautstaerke der Glocke
+  y = y - 28
+  menu.volText = Stepper(menu, y,
+    function() db.volume = math.max(0.1, VolStep() / 100 - 0.1); db.soundKind = "glocke"; PlaySoundNow(); UpdateMenu() end,
+    function() db.volume = math.min(1, VolStep() / 100 + 0.1); db.soundKind = "glocke"; PlaySoundNow(); UpdateMenu() end)
+
+  -- Groesse des Bogens
+  if HUDV then
+    y = y - 28
+    menu.hudText = Stepper(menu, y,
+      function() db.hudScale = math.max(0.5, math.floor(db.hudScale * 10 - 0.5) / 10); if HudLayout then HudLayout() end; UpdateMenu() end,
+      function() db.hudScale = math.min(2, math.floor(db.hudScale * 10 + 1.5) / 10); if HudLayout then HudLayout() end; UpdateMenu() end)
+  end
+
   y = y - 32
   menu.checks = {
     Check(menu, 12,  y,      "Senkrecht", "Vertical", "vertical", true),
@@ -1349,10 +2067,20 @@ local function BuildMenu()
     Check(menu, 180, y - 52, "Stapel (Entf. Zorn)", "Stacks (Unsealed W.)", "stacks", true),
     Check(menu, 12,  y - 78, "Schwungbalken", "Swing bar", "swingBar"),
     Check(menu, 180, y - 78, "Ton beim Wechseln", "Sound on switch", "soundSwap"),
+    Check(menu, 12,  y - 104, "Siegel-Paar nach Waffentempo", "Seal pair by weapon speed", "wsPlan", true),
   }
+  if HUDV then
+    menu.checks[#menu.checks + 1] = Check(menu, 12, y - 130,
+      "Bogen anzeigen", "Show arc", "hud", true)
+    menu.checks[#menu.checks + 1] = Check(menu, 180, y - 130,
+      "Siegel-Leiste anzeigen", "Show seal bar", "bar", true)
+    menu.checks[#menu.checks + 1] = Check(menu, 12, y - 156,
+      "Bogen rechts (gespiegelt)", "Arc on the right (mirrored)", "hudRight", true)
+    y = y - 52
+  end
 
   -- Sprache: Automatisch / Deutsch / English
-  y = y - 112
+  y = y - 138
   menu.langText = menu:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   menu.langText:SetPoint("TOPLEFT", 16, y - 4)
   menu.langBtns = {}
@@ -1402,6 +2130,11 @@ UpdateMenu = function()
   local snd = SOUNDS[SoundIndex()]
   menu.soundText:SetText(L("Ton: ", "Sound: ") .. L(snd.de, snd.en))
   menu.stackText:SetText(L("Wechseln ab: ", "Switch at: ") .. db.stackAt .. L(" Stapeln", " stacks"))
+  menu.volText:SetText(L("Lautstärke (Glocke): ", "Volume (chime): ") .. VolStep() .. " %")
+  if menu.hudText then
+    menu.hudText:SetText(L("Bogen-Größe: ", "Arc size: ") ..
+                         math.floor(db.hudScale * 100 + 0.5) .. " %")
+  end
   for _, cb in ipairs(menu.checks) do
     cb:SetChecked(db[cb.field] and true or false)
     cb.label:SetText(L(cb.de, cb.en))
@@ -1460,7 +2193,7 @@ local function CreateMinimapButton()
   local icon = mmBtn:CreateTexture(nil, "ARTWORK")
   icon:SetSize(20, 20)
   icon:SetPoint("TOPLEFT", 7, -5)
-  icon:SetTexture("Interface\\AddOns\\SiegelHelfer\\Logo")
+  icon:SetTexture(ADDON_PATH .. "Logo")
   mmBtn.icon = icon
   local border = mmBtn:CreateTexture(nil, "OVERLAY")
   border:SetSize(53, 53)
@@ -1572,6 +2305,14 @@ local function Help()
                " stacks on | off | <1-3>  – Unsealed Wrath stacks, switch at N stacks") .. " (" .. db.stackAt .. ")")
   Print(c .. L(" echo  – zeigt, was das Addon über die Echo-Buffs weiß", " echo  – shows what the addon knows about the Echo buffs"))
   Print(c .. L(" schwung  – Schwungbalken an/aus", " swing  – swing bar on/off"))
+  if STYLE ~= "klassik" then
+    Print(c .. L(" leiste  – Siegel-Leiste an/aus (der Bogen bleibt)", " bar  – seal bar on/off (the arc stays)"))
+    Print(c .. L(" seite links | rechts  – Bogen links oder rechts (gespiegelt)", " side left | right  – arc on the left or right (mirrored)"))
+  end
+  Print(c .. L(" tempo  – Siegel-Paar nach Waffentempo an/aus", " speed  – seal pair by weapon speed on/off") ..
+        " (" .. (db.wsPlan and L("an", "on") or L("aus", "off")) .. ")")
+  Print(c .. L(" lautstaerke <10-100>  – Glocke mit dieser Lautstärke", " volume <10-100>  – chime at this volume") ..
+        " (" .. VolStep() .. " %)")
   Print(c .. L(" minimap  – Minimap-Knopf an/aus (minimap reset: zurück an den Standardplatz)",
                " minimap  – minimap button on/off (minimap reset: back to default spot)"))
   Print(c .. L(" ton  – nächsten Warnton wählen und abspielen (eigene Datei: Warnton.ogg in den Addon-Ordner)",
@@ -1632,6 +2373,13 @@ SlashCmdList.SIEGELHELFER = function(msg)
     Print(L("Im Kampf: ", "In combat: ") .. tostring(UnitAffectingCombat("player") and true or false))
     local e = state.key and echo[state.key]
     Print(L("Stapel am aktiven Siegel: ", "Stacks on active seal: ") .. ((e and e.n) or 0) .. "/" .. ECHO_MAX)
+    Print(L("Restzeit-Quelle: ", "Time source: ") .. (state.exact and L("Spiel (genau)", "game (exact)")
+          or (state.durObj and L("Spiel-Uhr (Zahlen geheim)", "game clock (values secret)"))
+          or L("eigene Zählung", "own count")))
+    ReadWeaponSpeed()
+    local plan = WsPlan()
+    Print(L("Waffentempo: ", "Weapon speed: ") .. (weaponSpeed and string.format("%.2f", weaponSpeed) or "?") ..
+          (plan and (" – " .. ShowName(SEALS[plan.keep]) .. " x" .. plan.n .. " > " .. ShowName(SEALS[plan.swap])) or ""))
   elseif cmd == "stapel" or cmd == "stacks" or cmd == "stack" then
     local n = tonumber(a)
     if a == "an" or a == "on" then db.stacks = true
@@ -1654,6 +2402,40 @@ SlashCmdList.SIEGELHELFER = function(msg)
     local ok = PlaySoundNow()
     Print(L("Ton: ", "Sound: ") .. L(snd.de, snd.en) ..
           ((snd.key == "custom" and not ok) and L(" – Datei Warnton.ogg/.mp3/.wav nicht gefunden", " – file Warnton.ogg/.mp3/.wav not found") or ""))
+  elseif cmd == "lautstaerke" or cmd == "lautstärke" or cmd == "volume" or cmd == "vol" then
+    local n = tonumber(a)
+    if n and n >= 10 and n <= 100 then db.volume = math.floor(n / 10 + 0.5) / 10 end
+    db.soundKind = "glocke"
+    local ok = PlaySoundNow()
+    Print(L("Glocke, Lautstärke ", "Chime, volume ") .. VolStep() .. " %" ..
+          (ok and "" or L(" – Tondatei fehlt (Ordner Sounds)", " – sound file missing (Sounds folder)")))
+  elseif cmd == "tempo" or cmd == "waffentempo" or cmd == "speed" then
+    if a == "an" or a == "on" then db.wsPlan = true
+    elseif a == "aus" or a == "off" then db.wsPlan = false
+    else db.wsPlan = not db.wsPlan end
+    ReadWeaponSpeed()
+    if HudLayout then pcall(HudLayout) end
+    local plan = WsPlan()
+    Print(L("Siegel-Paar nach Waffentempo: ", "Seal pair by weapon speed: ") .. (db.wsPlan and L("an", "on") or L("aus", "off")) ..
+          " – " .. L("Waffentempo ", "weapon speed ") .. (weaponSpeed and string.format("%.2f", weaponSpeed) or "?"))
+    if plan then
+      Print(ShowName(SEALS[plan.keep]) .. " " .. plan.n .. L(" Stapel, dann ", " stacks, then ") .. ShowName(SEALS[plan.swap]))
+    elseif db.wsPlan then
+      Print(L("Kein passendes Siegel-Paar gelernt – es gilt der normale Wechsel.", "Matching seals not learned – normal switching applies."))
+    end
+  elseif (cmd == "seite" or cmd == "side") and STYLE ~= "klassik" then
+    if InCombatLockdown() then Print(L("Im Kampf nicht möglich.", "Not possible in combat.")) return end
+    if a == "rechts" or a == "right" then db.hudRight = true
+    elseif a == "links" or a == "left" then db.hudRight = false
+    else db.hudRight = not db.hudRight end
+    db.hudPoint = nil                     -- neue Seite: an den Standardplatz
+    Layout()
+    Print(L("Bogen: ", "Arc: ") .. (db.hudRight and L("rechts", "right") or L("links", "left")))
+  elseif (cmd == "leiste" or cmd == "bar") and STYLE ~= "klassik" then
+    if InCombatLockdown() then Print(L("Im Kampf nicht möglich.", "Not possible in combat.")) return end
+    db.bar = not (db.bar ~= false)
+    Layout()
+    Print(L("Siegel-Leiste: ", "Seal bar: ") .. (db.bar and L("an", "on") or L("aus", "off")))
   elseif cmd == "schwung" or cmd == "swing" then
     db.swingBar = not db.swingBar
     Print(L("Schwungbalken: ", "Swing bar: ") .. (db.swingBar and L("an", "on") or L("aus", "off")))
@@ -1674,6 +2456,9 @@ SlashCmdList.SIEGELHELFER = function(msg)
     end
     local np = 0
     for _, sb in ipairs(slots) do if sb.native then np = np + 1 end end
+    local VN = { hit = L("Treffer (Ziel)", "hit (target)"), avoided = L("verfehlt / ausgewichen", "missed / avoided"),
+                 aura = L("Aura-Änderung", "aura change"), none = L("nichts erkannt", "nothing seen") }
+    Print(L("Letzter Schlag: ", "Last swing: ") .. (lastVerdict and VN[lastVerdict] or "–"))
     Print(L("Punkte vom Spiel gezeichnet: ", "Pips drawn by the game: ") .. np .. L(" Slots", " slots") ..
           (nativeErr and (" – " .. L("Fehler: ", "error: ") .. nativeErr) or ""))
   elseif cmd == "sprache" or cmd == "language" or cmd == "lang" then
@@ -1728,23 +2513,35 @@ ev:SetScript("OnEvent", function(self, event, ...)
       holder:SetPoint("CENTER", UIParent, "CENTER", 0, -180)
     end
     ApplySlots(); Layout(); Rescan()
-    holder:Show()
+    driver:Show()
     pcall(RegisterBlizzOptions)
     UpdateMinimapButton()
 
     self:RegisterUnitEvent("UNIT_AURA", "player")
     self:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
     self:RegisterEvent("PLAYER_REGEN_ENABLED")
+    self:RegisterEvent("PLAYER_REGEN_DISABLED")
     self:RegisterEvent("PLAYER_DEAD")
     self:RegisterEvent("SPELLS_CHANGED")
     self:RegisterEvent("LEARNED_SPELL_IN_TAB")
     -- NEU 1.2.0: Schlaege (Schwungbalken, Stapel im Kampf zaehlen)
     pcall(self.RegisterEvent, self, "PLAYER_SWING")
     pcall(self.RegisterEvent, self, "PLAYER_ENTERING_WORLD")
+    -- NEU 1.4.0: Treffer/Fehlschlag am Ziel, Waffenwechsel
+    if not pcall(self.RegisterUnitEvent, self, "UNIT_COMBAT", "target") then
+      pcall(self.RegisterEvent, self, "UNIT_COMBAT")
+    end
+    pcall(self.RegisterEvent, self, "PLAYER_EQUIPMENT_CHANGED")
+    ReadWeaponSpeed()
+    if HudLayout then pcall(HudLayout) end
     Print(L("geladen (", "loaded (") .. VERSION .. L("). Einstellungen: /siegel – Hilfe: /siegel hilfe",
                                                      "). Settings: /seals – Help: /seals help"))
 
   elseif event == "UNIT_AURA" then
+    local _, ainfo = ...
+    lastAuraInfo, lastAuraAt = ainfo, GetTime()
+    TryBind(ainfo)
+    if SealRemoved(ainfo) then Clear() end
     Rescan()
     if db.stacks then
       local _, info = ...
@@ -1758,11 +2555,24 @@ ev:SetScript("OnEvent", function(self, event, ...)
     OnSwing(swingType)
   elseif event == "PLAYER_ENTERING_WORLD" then
     ResetEchoes()
+    ReadWeaponSpeed()
+  elseif event == "UNIT_COMBAT" then
+    local unit, action, _, _, school = ...
+    if unit == "target" then OnTargetCombat(action, school) end
+  elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+    local slot = ...
+    if slot == 16 or slot == nil then
+      local function upd() ReadWeaponSpeed(); if HudLayout then pcall(HudLayout) end end
+      if C_Timer and C_Timer.After then C_Timer.After(0.5, upd) else upd() end
+    end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
     local _, _, spellID = ...
     OnCast(spellID)
+  elseif event == "PLAYER_REGEN_DISABLED" then
+    if HudCombatStart then HudCombatStart() end
   elseif event == "PLAYER_REGEN_ENABLED" then
     if pending then pending = false; ApplySlots(); Layout() end
+    if HudCombatEnd then HudCombatEnd() end
     Rescan()
     UpdateMenu()
   elseif event == "PLAYER_DEAD" then

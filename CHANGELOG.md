@@ -1,5 +1,22 @@
 # Siegel-Helfer / Paladin Seals – Changelog
 
+## 1.4.0 (18.12.2026)
+Verbesserungen nach dem Vergleich mit „PaladinSealHUD“. Übernommen wurden Ideen, kein Code.
+- **Neu: Siegel-Bogen neben deiner Figur.** Ein weicher, leuchtender Bogen in der Farbe des Siegels zeigt die Restzeit und leert sich von oben, mit Funken an der Spitze.
+  - Innen läuft der **Schwungtimer** als dünner zweiter Bogen mit.
+  - In der Mitte steht das aktive Siegel mit großer Restzeit, daneben das Echo-Symbol mit Stapel-Quadraten.
+  - Oben am Bogen sitzt das Wechsel-Siegel. Bei einem Wechsel-Hinweis leuchtet das passende Symbol blau.
+  - **Beide Symbole sind klickbar:** Die Mitte wirkt dein Haupt-Siegel, oben wirkt das Wechsel-Siegel. Haupt-Siegel ist Slot 1, mit „Siegel-Paar nach Waffentempo“ das Siegel aus dem Plan.
+  - Wahlweise **links oder rechts** (gespiegelt), Größe 50–200 %. Zum Verschieben das Fenster entsperren und den Rahmen ziehen.
+  - Einstellungen im Menü: „Bogen anzeigen“, „Bogen rechts (gespiegelt)“, „Bogen-Größe“, „Siegel-Leiste anzeigen“. Befehle: `/siegel seite links | rechts`, `/siegel leiste`.
+  - Funke, Leuchten und goldener Symbolrahmen wurden mit Higgsfield erstellt.
+- **Siegel-Leiste abschaltbar**, wenn dir der Bogen reicht.
+- **Genaue Siegelzeit auch im Kampf.** Das Addon merkt sich die Buff-Nummer deines Siegels und fragt das Spiel nach dessen Laufzeit. Sind die Zahlen lesbar, stimmt die Restzeit genau. Hält das Spiel sie geheim, zeichnet es die Uhr am Slot selbst. Verschwindet das Siegel im Kampf, merkt das Addon es jetzt sofort.
+- **Treffer sicherer erkannt.** Das Ziel meldet jeden Treffer, Fehlschlag, jedes Ausweichen und Parieren. Ein pariertes oder verfehltes Schlagen zählt keinen Stapel mehr, auch wenn sich gerade zufällig ein Buff ändert. `/siegel echo` zeigt, wie der letzte Schlag gewertet wurde.
+- **Neu: Siegel-Paar nach Waffentempo** (Häkchen im Menü oder `/siegel tempo`). Bis 2,5 Sek.: Rechtschaffenheit 3 Stapel, dann Furor. 2,6 bis 3,2: Rechtschaffenheit 2 Stapel, dann Befehl. Ab 3,3: Befehl 3 Stapel, dann Rechtschaffenheit. Das Tempo liest das Addon aus dem Tooltip deiner Waffe.
+- **Neu: Ton „Glocke“ mit eigener Lautstärke** in 10-%-Schritten (Menü oder `/siegel lautstaerke 10-100`), unabhängig von der Spiel-Lautstärke.
+- `/siegel status` zeigt jetzt, woher die Restzeit kommt, und das Waffentempo.
+
 ## 1.3.0 (17.12.2026)
 Wünsche und Fehlerberichte aus den 37 CurseForge-Kommentaren zu „Pally Seal Cooldowns“ geprüft und übernommen, wo sie passen:
 - **Neu: Tonauswahl.** Raid-Warnung, Bereitschaft, Wecker, Flüstern oder eine **eigene Datei** (für alle, denen die Töne zu leise sind). Für die eigene Datei legst du `Warnton.ogg` (oder `.mp3` / `.wav`) in den Ordner `SiegelHelfer` und startest das Spiel neu, weil `/reload` neue Dateien nicht findet. Wählen kannst du im Menü (-/+ spielt den Ton zur Probe) oder mit `/siegel ton`.

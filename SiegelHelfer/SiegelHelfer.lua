@@ -1,5 +1,5 @@
 ------------------------------------------------------------
--- Siegel-Helfer / Paladin Seals 1.4.0 – Goromier
+-- Siegel-Helfer / Paladin Seals 1.4.1 – Goromier
 -- Siegel-Slots fuer den Paladin (WoW Forever):
 --  * 1 bis 7 Slots, waagerecht oder senkrecht, Klick wirkt das Siegel
 --  * Restlaufzeit nur am aktiven Siegel, erst NACH dem Wirken
@@ -16,7 +16,7 @@
 -- Befehl: /siegel oder /seals oeffnet das Menue (Kurzform /sh), /siegel hilfe
 ------------------------------------------------------------
 local ADDON, ns = ...
-local VERSION = "1.4.0"
+local VERSION = "1.4.1"
 -- Optik: "bogen" = Siegel-Bogen neben der Figur + Siegel-Leiste (beides abschaltbar),
 -- "klassik" = nur die Siegel-Slots
 local STYLE = "bogen"
@@ -58,6 +58,7 @@ local DEFAULTS = {
   hud        = true,        -- NEU 1.4.0: Siegel-Bogen anzeigen
   bar        = true,        -- NEU 1.4.0: Siegel-Leiste anzeigen
   hudRight   = false,       -- NEU 1.4.0: Bogen rechts statt links (gespiegelt)
+  hudSwing   = true,        -- NEU 1.4.1: Schwungtimer im Bogen (eigene Option)
   hudScale   = 1,           -- NEU 1.4.0: Groesse des Bogens
 }
 
@@ -476,6 +477,9 @@ end
 
 -- echo[key] = { n = Stapel, exp = Ablauf, est = nur mitgezaehlt }
 local echo = {}
+local echoIid = {}     -- NEU 1.4.1: Buff-Nummer eines Echos -> Siegel
+local tally = { hit = 0, avoided = 0, aura = 0, none = 0, uc = 0, ucRead = 0 }
+local ucReadAt          -- letzte lesbare Meldung vom Ziel
 
 local function Suffix(name)
   if type(name) ~= "string" then return nil end
@@ -536,6 +540,8 @@ local function ScanEchoes()
         n = (type(n) == "number" and n > 0) and math.min(n, ECHO_MAX) or 1
         local ex = plain(a.expirationTime)
         echo[key] = { n = n, exp = (type(ex) == "number" and ex > now) and ex or now + ECHO_DUR, est = false }
+        local iid = plain(a.auraInstanceID)
+        if type(iid) == "number" then echoIid[iid] = key end
         db.echoSeen = true
       elseif echo[key] then
         echo[key] = nil
@@ -571,7 +577,25 @@ local function AuraKind(info)
     if v ~= nil and plain(v) == nil then return true end    -- geheim, aber vorhanden
     return type(v) == "table" and #v > 0
   end
-  if has("addedAuras") or has("updatedAuraInstanceIDs") then return "store" end
+  -- NEU 1.4.1: Nur neue Buffs oder ein bekanntes Echo zaehlen als "gespeichert".
+  -- Andere Buffs aendern sich im Kampf staendig; das hat frueher falsch gezaehlt.
+  if has("addedAuras") then
+    local added = plain(info.addedAuras)
+    if type(added) == "table" then
+      for _, a in ipairs(added) do
+        local iid = (type(a) == "table") and plain(a.auraInstanceID) or nil
+        if iid ~= nil and iid == state.iid then return nil end     -- das Siegel selbst
+      end
+    end
+    return "store"
+  end
+  local upd = plain(info.updatedAuraInstanceIDs)
+  if type(upd) == "table" then
+    for _, id in ipairs(upd) do
+      local iid = plain(id)
+      if iid ~= nil and echoIid[iid] then return "store" end
+    end
+  end
   if has("removedAuraInstanceIDs") then return "remove" end
   return nil
 end
@@ -597,8 +621,11 @@ local AVOID = { MISS = true, DODGE = true, PARRY = true, EVADE = true, IMMUNE = 
 local lastVerdict
 
 local function OnTargetCombat(action, school)
+  tally.uc = tally.uc + 1
   action, school = pl(action), pl(school)
   if type(action) ~= "string" then return end
+  tally.ucRead = tally.ucRead + 1
+  ucReadAt = GetTime()
   if type(school) == "number" and school ~= 1 then return end   -- nur koerperlich (Nahkampf)
   local landed = (action == "WOUND" or action == "BLOCK")
   if not landed and not AVOID[action] then return end
@@ -623,16 +650,18 @@ local function Resolve(force)
   if not p then return end
   local now = GetTime()
   local v = Verdict(p.at)
+  -- Meldet das Ziel lesbar, verlassen wir uns nur darauf (keine Aura-Raterei)
+  local targetTalks = ucReadAt and now - ucReadAt < 5
   if v == "hit" then
-    pend = nil; lastVerdict = "hit"
+    pend = nil; lastVerdict = "hit"; tally.hit = tally.hit + 1
     MatchSwing(p.key, p.aura or "store")
   elseif v == "avoided" then
-    pend = nil; lastVerdict = "avoided"
-  elseif p.aura and (force or now - p.at >= HIT_WIN) then
-    pend = nil; lastVerdict = "aura"
+    pend = nil; lastVerdict = "avoided"; tally.avoided = tally.avoided + 1
+  elseif p.aura and not targetTalks and (force or now - p.at >= HIT_WIN) then
+    pend = nil; lastVerdict = "aura"; tally.aura = tally.aura + 1
     MatchSwing(p.key, p.aura)
   elseif force or now - p.at > SWING_WINDOW then
-    pend = nil; lastVerdict = "none"
+    pend = nil; lastVerdict = "none"; tally.none = tally.none + 1
   end
 end
 
@@ -661,7 +690,14 @@ local function OnEchoAura(info)
   local kind = AuraKind(info)
   if pend and now - pend.at <= SWING_WINDOW then
     if kind and not pend.aura then pend.aura = kind end
-    if not kind and not pend.aura then pend.aura = "store" end
+    -- Im Kampf die Buff-Nummer des Echos lernen (neuer Buff direkt nach unserem Treffer)
+    if kind == "store" and type(info) == "table" then
+      local added = plain(info.addedAuras)
+      if type(added) == "table" and #added == 1 and type(added[1]) == "table" then
+        local iid = plain(added[1].auraInstanceID)
+        if type(iid) == "number" and iid ~= state.iid and pend.key then echoIid[iid] = pend.key end
+      end
+    end
     Resolve(false)
   else
     auraAt, auraKind = now, kind
@@ -671,6 +707,7 @@ end
 
 local function ResetEchoes()
   wipe(echo)
+  wipe(echoIid)
   pend, auraAt, auraKind = nil, nil, nil
   wipe(hits)
   state.swapFrom, state.backTo = nil, nil
@@ -737,16 +774,37 @@ end
 -- NEU 1.2.0: Schwungbalken (wann kommt der naechste Schlag?)
 -- PLAYER_SWING liefert die Schlagdauer auch im Kampf lesbar.
 ------------------------------------------------------------
-local swing = { start = nil, dur = nil }
+local startErrors
+local swing = { start = nil, dur = nil, last = nil, lastDur = nil, src = nil, n = 0 }
 local function OnSwingTimer(dur, swingType)
   local types = (Enum and Enum.PlayerSwingType) or {}
   local st, d = plain(swingType), plain(dur)
-  if st ~= nil and st ~= (types.MainHand or 0) then return end
+  -- Nebenhand und Fernkampf ueberspringen (geheimer Typ zaehlt als Haupthand)
+  if st ~= nil and (st == (types.OffHand or 1) or st == (types.Ranged or 2)) then return end
+  swing.n = swing.n + 1
+  swing.last = GetTime()
+  local src = "event"
   if type(d) ~= "number" or d <= 0 then
+    -- NEU 1.4.1: Dauer geheim? Tempo lesen, sonst letzte bekannte Dauer nehmen
     local ok, sp = pcall(UnitAttackSpeed, "player")
-    d = ok and plain(sp) or nil
+    d, src = ok and plain(sp) or nil, "tempo"
+    if type(d) ~= "number" or d <= 0 then d, src = swing.lastDur, "gemerkt" end
+    if type(d) ~= "number" or d <= 0 then d, src = weaponSpeed, "waffe" end
   end
-  if type(d) == "number" and d > 0 then swing.start, swing.dur = GetTime(), d end
+  if type(d) == "number" and d > 0 then
+    swing.start, swing.dur, swing.src = GetTime(), d, src
+    swing.lastDur = d
+  else
+    swing.src = "geheim"
+  end
+end
+-- NEU 1.4.1: ausserhalb des Kampfes das Tempo merken (im Kampf ist es oft geheim)
+local function SwingSpeedRefresh(now)
+  if swing.chk and now - swing.chk < 1 then return end
+  swing.chk = now
+  local ok, sp = pcall(UnitAttackSpeed, "player")
+  sp = ok and plain(sp) or nil
+  if type(sp) == "number" and sp > 0 then swing.lastDur = sp end
 end
 
 ------------------------------------------------------------
@@ -1229,6 +1287,7 @@ end
 local function Draw()
   local now = GetTime()
   ExactUpdate(now)
+  SwingSpeedRefresh(now)
   local rem
   if state.key and state.exp then
     rem = state.exp - now
@@ -1389,11 +1448,22 @@ end
 local elapsed = 0
 local driver = CreateFrame("Frame")       -- zeichnet auch, wenn die Leiste aus ist
 driver:Hide()
+-- NEU 1.4.1: Fehler beim Zeichnen nicht stumm schlucken, sondern melden
+local errSeen, errCount = {}, 0
+local function ReportError(where, err)
+  local msg = tostring(err)
+  if errSeen[msg] or errCount >= 5 then return end
+  errSeen[msg], errCount = true, errCount + 1
+  if DEFAULT_CHAT_FRAME then
+    DEFAULT_CHAT_FRAME:AddMessage("|cffff5555Siegel-Helfer " .. VERSION .. " Fehler (" .. where .. "): " .. msg .. "|r")
+  end
+end
 driver:SetScript("OnUpdate", function(_, e)
   elapsed = elapsed + e
   if elapsed < 0.05 then return end
   elapsed = 0
-  Draw()
+  local ok, err = pcall(Draw)
+  if not ok then ReportError("Draw", err) end
 end)
 
 
@@ -1591,7 +1661,7 @@ if STYLE ~= "klassik" then
     TC(track, 0); track:SetSize(TW * k, TH * k)
     TC(swTrack, 0); swTrack:SetSize(TW * k, TH * k)
     track:SetVertexColor(0, 0, 0, 0.35)
-    swTrack:SetVertexColor(0, 0, 0, 0.2)
+    swTrack:SetVertexColor(0, 0, 0, 0.4)
     halo:SetSize(34 * s, 34 * s)
     spark:SetSize(30 * s, 30 * s)
     swSpark:SetSize(18 * s, 18 * s)
@@ -1728,7 +1798,7 @@ if STYLE ~= "klassik" then
 
     -- Schwungtimer innen im Bogen: fuellt sich von unten bis zum naechsten Schlag
     local sf
-    if db.swingBar then
+    if db.hudSwing ~= false then
       if swing.start and swing.dur and now < swing.start + swing.dur then
         sf = (now - swing.start) / swing.dur
       elseif testing then
@@ -1739,12 +1809,12 @@ if STYLE ~= "klassik" then
       swTrack:Show()
       Crop(swFill, sf)
       local sc = hintText and { 0.45, 0.8, 1 } or { 1, 1, 1 }
-      swFill:SetVertexColor(sc[1], sc[2], sc[3], 0.85)
+      swFill:SetVertexColor(sc[1], sc[2], sc[3], 0.95)
       PlaceAt(swSpark, A_BOT + (A_TOP - A_BOT) * sf, geo.rs)
       swSpark:SetVertexColor(sc[1], sc[2], sc[3], 0.9)
       swSpark:Show()
     else
-      swTrack:SetShown(db.swingBar and fight and true or false)
+      swTrack:SetShown(db.hudSwing ~= false and fight and true or false)
       swFill:Hide(); swSpark:Hide()
     end
 
@@ -2076,6 +2146,8 @@ local function BuildMenu()
       "Siegel-Leiste anzeigen", "Show seal bar", "bar", true)
     menu.checks[#menu.checks + 1] = Check(menu, 12, y - 156,
       "Bogen rechts (gespiegelt)", "Arc on the right (mirrored)", "hudRight", true)
+    menu.checks[#menu.checks + 1] = Check(menu, 180, y - 156,
+      "Schwungtimer im Bogen", "Swing timer in arc", "hudSwing")
     y = y - 52
   end
 
@@ -2380,6 +2452,15 @@ SlashCmdList.SIEGELHELFER = function(msg)
     local plan = WsPlan()
     Print(L("Waffentempo: ", "Weapon speed: ") .. (weaponSpeed and string.format("%.2f", weaponSpeed) or "?") ..
           (plan and (" – " .. ShowName(SEALS[plan.keep]) .. " x" .. plan.n .. " > " .. ShowName(SEALS[plan.swap])) or ""))
+    -- NEU 1.4.1: Schwungtimer pruefen
+    Print("Version " .. VERSION .. L(", Startfehler: ", ", startup errors: ") .. (startErrors or 0) ..
+          L(", Schlag-Ereignisse: ", ", swing events: ") .. (swing.raw or 0) ..
+          (swing.rawType and (" (Typ " .. swing.rawType .. ")") or ""))
+    Print(L("Schwünge gemeldet: ", "Swings reported: ") .. swing.n ..
+          (swing.last and string.format(L(" (letzter vor %.1f s", " (last %.1f s ago"), GetTime() - swing.last) ..
+            (swing.dur and string.format(", %.2f s, %s)", swing.dur, swing.src or "?") or ")") or "") ..
+          L(" – im Bogen: ", " – in arc: ") .. (db.hudSwing ~= false and L("an", "on") or L("aus", "off")) ..
+          L(", Balken: ", ", bar: ") .. (db.swingBar and L("an", "on") or L("aus", "off")))
   elseif cmd == "stapel" or cmd == "stacks" or cmd == "stack" then
     local n = tonumber(a)
     if a == "an" or a == "on" then db.stacks = true
@@ -2442,6 +2523,9 @@ SlashCmdList.SIEGELHELFER = function(msg)
   elseif cmd == "echo" then
     ScanEchoes()
     local now = GetTime()
+    Print(string.format(L("Schläge: %d Treffer, %d verfehlt, %d über Buffs, %d ohne Wertung. Ziel-Meldungen: %d (lesbar %d)",
+                          "Swings: %d hit, %d avoided, %d via buffs, %d unrated. Target reports: %d (readable %d)"),
+          tally.hit, tally.avoided, tally.aura, tally.none, tally.uc, tally.ucRead))
     Print(L("Talent Entfesselter Zorn: ", "Talent Unsealed Wrath: ") .. tostring(TalentKnown() and true or false) ..
           (db.echoSeen and L(" (Echo schon gesehen)", " (Echo seen before)") or ""))
     for _, k in ipairs(ORDER) do
@@ -2490,7 +2574,12 @@ _G["BINDING_NAME_CLICK SiegelHelferJudge:LeftButton"] = L("Richturteil", "Judgem
 ------------------------------------------------------------
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
+local OnEventBody
 ev:SetScript("OnEvent", function(self, event, ...)
+  local ok, err = pcall(OnEventBody, self, event, ...)
+  if not ok then ReportError(event, err) end
+end)
+OnEventBody = (function(self, event, ...)
   if event == "PLAYER_LOGIN" then
     local _, class = UnitClass("player")
     if class ~= "PALADIN" then return end
@@ -2505,25 +2594,19 @@ ev:SetScript("OnEvent", function(self, event, ...)
     db.stackAt = math.max(1, math.min(ECHO_MAX, tonumber(db.stackAt) or 3))
     ApplyLanguage()
 
-    ResolveSpells()
-    holder:ClearAllPoints()
-    if db.point then
-      holder:SetPoint(db.point[1], UIParent, db.point[2], db.point[3], db.point[4])
-    else
-      holder:SetPoint("CENTER", UIParent, "CENTER", 0, -180)
+    -- NEU 1.4.1: Ereignisse zuerst anmelden, damit ein Fehler beim Aufbau
+    -- nicht Schlaege, Buffs und Stapel abschaltet.
+    -- Jede Anmeldung einzeln geschuetzt: Forever kennt nicht jedes Ereignis
+    -- (LEARNED_SPELL_IN_TAB gibt es dort nicht mehr; das brach bis 1.4.0 hier ab,
+    -- darum kamen Schlaege, Treffer und Waffenwechsel nie an).
+    if not pcall(self.RegisterUnitEvent, self, "UNIT_AURA", "player") then pcall(self.RegisterEvent, self, "UNIT_AURA") end
+    if not pcall(self.RegisterUnitEvent, self, "UNIT_SPELLCAST_SUCCEEDED", "player") then
+      pcall(self.RegisterEvent, self, "UNIT_SPELLCAST_SUCCEEDED")
     end
-    ApplySlots(); Layout(); Rescan()
-    driver:Show()
-    pcall(RegisterBlizzOptions)
-    UpdateMinimapButton()
-
-    self:RegisterUnitEvent("UNIT_AURA", "player")
-    self:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-    self:RegisterEvent("PLAYER_REGEN_ENABLED")
-    self:RegisterEvent("PLAYER_REGEN_DISABLED")
-    self:RegisterEvent("PLAYER_DEAD")
-    self:RegisterEvent("SPELLS_CHANGED")
-    self:RegisterEvent("LEARNED_SPELL_IN_TAB")
+    for _, e in ipairs({ "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_DEAD", "SPELLS_CHANGED",
+                         "LEARNED_SPELL_IN_TAB", "LEARNED_SPELL_IN_SKILL_LINE" }) do
+      pcall(self.RegisterEvent, self, e)
+    end
     -- NEU 1.2.0: Schlaege (Schwungbalken, Stapel im Kampf zaehlen)
     pcall(self.RegisterEvent, self, "PLAYER_SWING")
     pcall(self.RegisterEvent, self, "PLAYER_ENTERING_WORLD")
@@ -2532,13 +2615,38 @@ ev:SetScript("OnEvent", function(self, event, ...)
       pcall(self.RegisterEvent, self, "UNIT_COMBAT")
     end
     pcall(self.RegisterEvent, self, "PLAYER_EQUIPMENT_CHANGED")
-    ReadWeaponSpeed()
-    if HudLayout then pcall(HudLayout) end
+
+    -- Aufbau: jeder Schritt einzeln geschuetzt, Fehler landen im Chat
+    local function Safe(name, fn)
+      local ok, err = pcall(fn)
+      if not ok then
+        startErrors = (startErrors or 0) + 1
+        Print("|cffff5555" .. L("Fehler beim Start (", "Startup error (") .. name .. "): " .. tostring(err) .. "|r")
+      end
+    end
+    Safe("Zauber", ResolveSpells)
+    Safe("Position", function()
+      holder:ClearAllPoints()
+      if db.point then
+        holder:SetPoint(db.point[1], UIParent, db.point[2], db.point[3], db.point[4])
+      else
+        holder:SetPoint("CENTER", UIParent, "CENTER", 0, -180)
+      end
+    end)
+    Safe("Slots", ApplySlots)
+    Safe("Layout", Layout)
+    Safe("Scan", Rescan)
+    driver:Show()
+    pcall(RegisterBlizzOptions)
+    Safe("Minimap", UpdateMinimapButton)
+    Safe("Tempo", ReadWeaponSpeed)
+    if HudLayout then Safe("Bogen", HudLayout) end
     Print(L("geladen (", "loaded (") .. VERSION .. L("). Einstellungen: /siegel – Hilfe: /siegel hilfe",
                                                      "). Settings: /seals – Help: /seals help"))
 
   elseif event == "UNIT_AURA" then
-    local _, ainfo = ...
+    local unit, ainfo = ...
+    if unit ~= "player" then return end
     lastAuraInfo, lastAuraAt = ainfo, GetTime()
     TryBind(ainfo)
     if SealRemoved(ainfo) then Clear() end
@@ -2551,6 +2659,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
     end
   elseif event == "PLAYER_SWING" then
     local dur, swingType = ...
+    swing.raw = (swing.raw or 0) + 1
+    swing.rawType = plain(swingType) == nil and "geheim" or tostring(swingType)
     OnSwingTimer(dur, swingType)
     OnSwing(swingType)
   elseif event == "PLAYER_ENTERING_WORLD" then
@@ -2566,7 +2676,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
       if C_Timer and C_Timer.After then C_Timer.After(0.5, upd) else upd() end
     end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-    local _, _, spellID = ...
+    local unit, _, spellID = ...
+    if unit ~= "player" then return end
     OnCast(spellID)
   elseif event == "PLAYER_REGEN_DISABLED" then
     if HudCombatStart then HudCombatStart() end
@@ -2578,7 +2689,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
   elseif event == "PLAYER_DEAD" then
     Clear()
     ResetEchoes()
-  elseif event == "SPELLS_CHANGED" or event == "LEARNED_SPELL_IN_TAB" then
+  elseif event == "SPELLS_CHANGED" or event == "LEARNED_SPELL_IN_TAB" or event == "LEARNED_SPELL_IN_SKILL_LINE" then
     local hadJudge = JUDGE.known
     ResolveSpells()
     ApplySlots()

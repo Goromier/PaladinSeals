@@ -1,5 +1,14 @@
 # Siegel-Helfer / Paladin Seals – Changelog
 
+## 1.4.1 (20.12.2026)
+- **Wichtiger Fehler behoben: Schläge, Treffer und Waffenwechsel kamen nie beim Addon an.** Beim Start wollte das Addon ein Ereignis anmelden, das WoW Forever nicht mehr kennt. Dabei brach die Anmeldung ab, und alles danach fehlte: Schwungtimer, Stapel-Zählung im Kampf, Treffer-Erkennung, Waffentempo. Jetzt wird jedes Ereignis einzeln angemeldet.
+- **Stapel im Kampf genauer gezählt.** Seit die Schläge ankommen, zählte jede beliebige Buff-Änderung beim Schlag als Stapel. Darum kam der Wechsel-Hinweis zu früh. Jetzt zählt ein Stapel nur, wenn das Ziel einen Treffer meldet. Meldet das Ziel nichts Lesbares, zählt nur ein neuer Buff oder das bekannte Echo. `/siegel echo` zeigt, wie die Schläge gewertet wurden.
+- **Schwungtimer im Bogen** hat eine eigene Option „Schwungtimer im Bogen“ im Menü, standardmäßig an. Er hängt nicht mehr am alten Schwungbalken.
+- Der Schwungtimer ist breiter und heller, damit er neben dem Siegel-Bogen gut zu sehen ist.
+- Hält das Spiel die Schlagdauer im Kampf geheim, nimmt das Addon die zuletzt bekannte Dauer.
+- `/siegel status` zeigt jetzt Version, Startfehler, gemeldete Schläge und woher die Schlagdauer kommt.
+- Fehler beim Zeichnen oder Start erscheinen jetzt rot im Chat, statt die Anzeige stumm anzuhalten.
+
 ## 1.4.0 (18.12.2026)
 Verbesserungen nach dem Vergleich mit „PaladinSealHUD“. Übernommen wurden Ideen, kein Code.
 - **Neu: Siegel-Bogen neben deiner Figur.** Ein weicher, leuchtender Bogen in der Farbe des Siegels zeigt die Restzeit und leert sich von oben, mit Funken an der Spitze.

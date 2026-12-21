@@ -5,7 +5,7 @@
 ## Notes: Seal arc and seal slots for Paladins (WoW Forever): a smooth arc next to your character (left or right) with swing timer and clickable seals, 1-7 clickable seals, remaining time of your active seal, flashing and optional sound before it runs out, a no-seal warning in combat, a Judgement button and Unsealed Wrath stacks (also in combat) with a hint when to switch seals (optionally by weapon speed), a swing bar and a chime with adjustable volume. Language: automatic, German or English. Command: /seals
 ## Notes-deDE: Siegel-Bogen und Siegel-Slots für Paladine (WoW Forever): weicher Bogen neben deiner Figur (links oder rechts) mit Schwungtimer und klickbaren Siegeln, 1–7 klickbare Siegel, Restlaufzeit des aktiven Siegels, Blinken und optionaler Warnton vor Ablauf, Warnung ohne Siegel im Kampf, Richturteil-Knopf und Stapel von Entfesselter Zorn (auch im Kampf) mit Wechsel-Hinweis (auf Wunsch nach Waffentempo), Schwungbalken und Glocke mit einstellbarer Lautstärke. Sprache automatisch, Deutsch oder Englisch. Befehl: /siegel
 ## Author: Goromier
-## Version: 1.4.1
+## Version: 1.4.2
 ## X-Curse-Project-ID: 1864341
 ## SavedVariablesPerCharacter: SiegelHelferDB
 

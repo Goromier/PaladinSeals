@@ -1,5 +1,5 @@
 ------------------------------------------------------------
--- Siegel-Helfer / Paladin Seals 1.4.1 – Goromier
+-- Siegel-Helfer / Paladin Seals 1.4.2 – Goromier
 -- Siegel-Slots fuer den Paladin (WoW Forever):
 --  * 1 bis 7 Slots, waagerecht oder senkrecht, Klick wirkt das Siegel
 --  * Restlaufzeit nur am aktiven Siegel, erst NACH dem Wirken
@@ -16,7 +16,7 @@
 -- Befehl: /siegel oder /seals oeffnet das Menue (Kurzform /sh), /siegel hilfe
 ------------------------------------------------------------
 local ADDON, ns = ...
-local VERSION = "1.4.1"
+local VERSION = "1.4.2"
 -- Optik: "bogen" = Siegel-Bogen neben der Figur + Siegel-Leiste (beides abschaltbar),
 -- "klassik" = nur die Siegel-Slots
 local STYLE = "bogen"
@@ -59,6 +59,7 @@ local DEFAULTS = {
   bar        = true,        -- NEU 1.4.0: Siegel-Leiste anzeigen
   hudRight   = false,       -- NEU 1.4.0: Bogen rechts statt links (gespiegelt)
   hudSwing   = true,        -- NEU 1.4.1: Schwungtimer im Bogen (eigene Option)
+  hintText   = true,        -- NEU 1.4.2: Text "Wechseln/Zurueck" anzeigen (Ton und Leuchten bleiben)
   hudScale   = 1,           -- NEU 1.4.0: Groesse des Bogens
 }
 
@@ -322,6 +323,37 @@ local function pl(v)
   return v
 end
 
+-- NEU 1.4.2: Protokoll fuer die Fehlersuche (/siegel log an), landet in den
+-- SavedVariables. Geheime Werte erscheinen als "S".
+local LOG_MAX = 800
+local function LV(v, depth)
+  if v == nil then return "-" end
+  if pl(v) == nil then return "S" end
+  local t = type(v)
+  if t == "number" then return (math.floor(v) == v) and tostring(v) or string.format("%.2f", v) end
+  if t == "table" then
+    if (depth or 0) > 1 then return "{..}" end
+    local out, n = {}, 0
+    for k, x in pairs(v) do
+      n = n + 1
+      if n > 6 then out[#out + 1] = "..."; break end
+      local kk = (type(k) == "number") and "" or (tostring(k):gsub("AuraInstanceIDs", "Ids"):gsub("Auras", "") .. "=")
+      out[#out + 1] = kk .. LV(x, (depth or 0) + 1)
+    end
+    return "{" .. table.concat(out, ",") .. "}"
+  end
+  return tostring(v)
+end
+local function Log(...)
+  if not (db and db.debug) then return end
+  local parts = { string.format("%.2f", GetTime()) }
+  for i = 1, select("#", ...) do parts[#parts + 1] = LV((select(i, ...))) end
+  db.log = db.log or {}
+  local L_ = db.log
+  L_[#L_ + 1] = table.concat(parts, " ")
+  if #L_ > LOG_MAX then table.remove(L_, 1) end
+end
+
 local function DurObj(iid)
   if not (iid and CUA and CUA.GetAuraDuration) then return nil end
   local ok, o = pcall(CUA.GetAuraDuration, "player", iid)
@@ -359,7 +391,7 @@ local function TryBind(info)
   local upd = pl(info.updatedAuraInstanceIDs)
   if state.prevIid and type(upd) == "table" then
     for _, id in ipairs(upd) do
-      if pl(id) == state.prevIid then state.iid, state.bindUntil = state.prevIid, nil; return end
+      if pl(id) == state.prevIid then state.iid, state.bindUntil = state.prevIid, nil; Log("BIND-OLD", state.iid); return end
     end
   end
   local added = pl(info.addedAuras)
@@ -374,6 +406,7 @@ local function TryBind(info)
       end
       if isSeal ~= false then            -- passt, oder im Kampf nicht pruefbar
         state.iid, state.bindUntil = iid, nil
+        Log("BIND", iid, sid)
         return
       end
     end
@@ -396,6 +429,7 @@ local function SetSeal(key, exp, dur)
     state.warned = false            -- neues Siegel / erneuert: Warnton wieder erlauben
   end
   state.key, state.exp, state.dur = key, exp, dur
+  Log("SEAL", key, exp and (exp - GetTime()), dur)
 end
 
 local function Rescan()
@@ -421,15 +455,35 @@ end
 
 -- In WoW Forever verbraucht Richturteil das Siegel NICHT mehr,
 -- deshalb zaehlt hier nur das Wirken eines Siegels.
+-- Treffer-/Proc-Zauber, die wie ein Siegel heissen (kein Wirken des Siegels)
+local SEAL_PROC = { [20424] = true, [20167] = true, [20168] = true, [20170] = true }
+local function SealKeyForCast(spellID, n)
+  local id = pl(spellID)
+  if type(id) == "number" then
+    if SEAL_PROC[id] then return nil end
+    for k, s in pairs(SEALS) do
+      for _, sid in ipairs(s.ids) do if sid == id then return k end end
+    end
+    -- unbekannte Rang-ID: nur wenn es ein eigener Zauber aus dem Zauberbuch ist
+    local own = (IsPlayerSpell and try(IsPlayerSpell, id)) or (IsSpellKnown and try(IsSpellKnown, id))
+    if not own then return nil end
+  end
+  local key
+  pcall(function()
+    for k, s in pairs(SEALS) do if n == s.name then key = k end end
+  end)
+  return key
+end
+
 local lastAuraInfo, lastAuraAt     -- NEU 1.4.0: Aura kann vor der Wirk-Meldung kommen
 local function OnCast(spellID)
   local n = SpellName(spellID)
   if not n then return end
   pcall(function() if spellID == JUDGE.id or n == JUDGE.name then judgeCast = GetTime() end end)
-  local key
-  pcall(function()
-    for k, s in pairs(SEALS) do if n == s.name then key = k end end
-  end)
+  -- FIX 1.4.2: nur das echte Wirken eines Siegels zaehlt. Der Befehl-Treffer
+  -- (Zauber 20424, heisst auch "Siegel des Befehls") kommt bei jedem Proc als
+  -- Wirk-Meldung und hat die Restzeit jedes Mal auf 30 gesetzt.
+  local key = SealKeyForCast(spellID, n)
   if key then
     local d = SealDur(key)
     state.prevIid = (state.key == key) and state.iid or nil
@@ -465,7 +519,7 @@ local ECHO_MAX    = 3
 local ECHO_DUR    = 15
 local BACK_TIME   = 15         -- so lange nach dem Ausloesen "Zurueck" zeigen
 local PARTNER     = { befehl = "recht", recht = "befehl" }
-local SWING_WINDOW, SWING_LEAD = 0.75, 0.25   -- Aura-Aenderung nach / vor dem Schlag
+local SWING_WINDOW, SWING_LEAD = 1.1, 0.25    -- Aura-Aenderung nach / vor dem Schlag (1.4.2: Meldungen vom Server kommen spaeter)
 
 local isSecret = (type(issecretvalue) == "function") and issecretvalue or function() return false end
 local function plain(v)
@@ -552,19 +606,21 @@ local function ScanEchoes()
 end
 
 -- Zaehlung: ein getroffener Schlag mit Siegel key
-local function CountHit(key, stored)
+local function CountHit(key, stored, at)
   local now = GetTime()
+  local hitAt = (at and at <= now and now - at < 3) and at or now   -- 1.4.2: Echo laeuft ab dem Schlag, nicht ab der (spaeteren) Meldung
+  Log("COUNT", key, stored)
   for k, e in pairs(echo) do
-    if k ~= key and e.exp > now then
+    if k ~= key and e.exp > hitAt then
       echo[k] = nil                     -- anderes Siegel: Stapel ausgeloest
       OnUnleash(k)
-    elseif e.exp <= now then
+    elseif e.exp <= hitAt then
       echo[k] = nil
     end
   end
   if stored and key and SEALS[key] and SEALS[key].echo then
     local e = echo[key]
-    echo[key] = { n = math.min(ECHO_MAX, (e and e.n or 0) + 1), exp = now + ECHO_DUR, est = true }
+    echo[key] = { n = math.min(ECHO_MAX, (e and e.n or 0) + 1), exp = hitAt + ECHO_DUR, est = true }
   end
 end
 
@@ -593,6 +649,7 @@ local function AuraKind(info)
   if type(upd) == "table" then
     for _, id in ipairs(upd) do
       local iid = plain(id)
+      if iid == nil and id ~= nil then return "store" end       -- geheime Nummer: nicht pruefbar
       if iid ~= nil and echoIid[iid] then return "store" end
     end
   end
@@ -601,9 +658,9 @@ local function AuraKind(info)
 end
 
 local auraAt, auraKind
-local function MatchSwing(key, kind)
-  if kind == "remove" then CountHit(key, false); return end   -- nur ausgeloest, nichts gespeichert
-  CountHit(key, true)
+local function MatchSwing(key, kind, at)
+  if kind == "remove" then CountHit(key, false, at); return end   -- nur ausgeloest, nichts gespeichert
+  CountHit(key, true, at)
 end
 
 ------------------------------------------------------------
@@ -616,7 +673,9 @@ end
 -- Hinweis: Das Ziel meldet auch Schlaege anderer Spieler, ein Treffer geht vor.
 ------------------------------------------------------------
 local hits = {}
-local HIT_WIN = 0.35
+local HIT_WIN = 0.35            -- fruehestens so lange nach dem Schlag auswerten
+local HIT_LEAD, HIT_LAG = 0.25, 1.8   -- NEU 1.4.2: Ziel-Meldung kommt NACH dem Schlag (im Spiel-Log gemessen: 0,4 bis 1,7 Sek.)
+local lagSum, lagN = 0, 0
 local AVOID = { MISS = true, DODGE = true, PARRY = true, EVADE = true, IMMUNE = true, DEFLECT = true }
 local lastVerdict
 
@@ -625,22 +684,29 @@ local function OnTargetCombat(action, school)
   action, school = pl(action), pl(school)
   if type(action) ~= "string" then return end
   tally.ucRead = tally.ucRead + 1
-  ucReadAt = GetTime()
   if type(school) == "number" and school ~= 1 then return end   -- nur koerperlich (Nahkampf)
   local landed = (action == "WOUND" or action == "BLOCK")
   if not landed and not AVOID[action] then return end
   local now = GetTime()
+  -- Nur koerperliche Treffer/Fehlschlaege zaehlen als "Ziel meldet lesbar".
+  -- (Heiliger Schaden der Siegel kommt bei jedem Schlag und sagt nichts ueber den Schlag.)
+  ucReadAt = now
+  tally.ucMelee = (tally.ucMelee or 0) + 1
   hits[#hits + 1] = { at = now, landed = landed }
   while #hits > 0 and now - hits[1].at > 2 do table.remove(hits, 1) end
 end
 
 local function Verdict(at)
-  local landed, avoided
+  local landed, avoided, first
   for _, h in ipairs(hits) do
-    if math.abs(h.at - at) <= HIT_WIN then
+    local d = h.at - at
+    if not h.used and d >= -HIT_LEAD and d <= HIT_LAG then
       if h.landed then landed = true else avoided = true end
+      first = first or h
+      h.used = true                      -- jede Meldung gehoert nur zu einem Schlag
     end
   end
+  if first then lagSum, lagN = lagSum + (first.at - at), lagN + 1 end
   return (landed and "hit") or (avoided and "avoided") or nil
 end
 
@@ -651,16 +717,17 @@ local function Resolve(force)
   local now = GetTime()
   local v = Verdict(p.at)
   -- Meldet das Ziel lesbar, verlassen wir uns nur darauf (keine Aura-Raterei)
-  local targetTalks = ucReadAt and now - ucReadAt < 5
+  local targetTalks = ucReadAt and now - ucReadAt < 3
+  Log("RESOLVE", v, p.aura, targetTalks, now - p.at, force)
   if v == "hit" then
     pend = nil; lastVerdict = "hit"; tally.hit = tally.hit + 1
-    MatchSwing(p.key, p.aura or "store")
+    MatchSwing(p.key, p.aura or "store", p.at)
   elseif v == "avoided" then
     pend = nil; lastVerdict = "avoided"; tally.avoided = tally.avoided + 1
   elseif p.aura and not targetTalks and (force or now - p.at >= HIT_WIN) then
     pend = nil; lastVerdict = "aura"; tally.aura = tally.aura + 1
-    MatchSwing(p.key, p.aura)
-  elseif force or now - p.at > SWING_WINDOW then
+    MatchSwing(p.key, p.aura, p.at)
+  elseif force or now - p.at > math.max(SWING_WINDOW, HIT_LAG) then
     pend = nil; lastVerdict = "none"; tally.none = tally.none + 1
   end
 end
@@ -679,7 +746,7 @@ local function OnSwing(swingType)
   end
   if C_Timer and C_Timer.After then
     C_Timer.After(HIT_WIN + 0.05, function() Resolve(false) end)
-    C_Timer.After(SWING_WINDOW + 0.05, function() Resolve(true) end)
+    C_Timer.After(math.max(SWING_WINDOW, HIT_LAG) + 0.05, function() Resolve(true) end)
   end
   Resolve(false)
 end
@@ -1036,6 +1103,204 @@ local function BuildNative(b, key, size, prefix)
   return c
 end
 
+------------------------------------------------------------
+-- NEU 1.4.2: Restzeiten und Hinweise zeichnet das Spiel selbst.
+-- Im Kampf sind Buff-Werte geheim; eigenes Mitzaehlen lag immer wieder
+-- daneben. Ein Aura-Container zeigt die Restzeit (SetDurationText) und
+-- die Stapel (Application Bars) direkt vom Buff an, auch im Kampf.
+-- Das Addon liest davon nichts zurueck. Idee wie in "Pally Seal Cooldowns"
+-- (MIT) und iSealTwist, eigener Code.
+------------------------------------------------------------
+-- NV.textBroken: das Spiel bietet keine Zeit-Bindung
+-- NV.hint[Siegel] = "full"/"back", vom Spiel gezeigt (OnShow); NV.hintSeen: kam schon einmal
+-- NV.hintHold[Siegel] = { frame, c }; NV.hintsNative: Hinweis-Texte kommen vom Spiel
+-- NV.hudNote: Text unter dem Bogen
+local NV = { hint = {}, hintHold = {} }
+do
+
+local function IdSet(ids)
+  local t = {}
+  for _, id in ipairs(ids) do t[id] = true end
+  return t
+end
+
+local function NewContainer(parent, anchor, size)
+  local c = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
+  if not c or type(c.AddAuraSlot) ~= "function" then error("AuraContainer fehlt") end
+  if c.SetEnabled then c:SetEnabled(false) end
+  if c.SetAuraProcessingPolicy and CustomAuraContainerAuraProcessingPolicy then
+    c:SetAuraProcessingPolicy(CustomAuraContainerAuraProcessingPolicy.None)
+  end
+  c:ClearAllPoints()
+  c:SetPoint("TOPLEFT", anchor, "TOPLEFT", 0, 0)
+  c:SetSize(size, size)
+  if c.SetMouseClickEnabled then c:SetMouseClickEnabled(false) end
+  if c.SetMouseMotionEnabled then c:SetMouseMotionEnabled(false) end
+  c:SetUnit("player")
+  return c
+end
+
+local function BindTime(button, fs)
+  if type(button.SetDurationText) ~= "function" or not pcall(button.SetDurationText, button, fs, {}) then
+    NV.textBroken = true
+    fs:Hide()
+  end
+end
+
+-- Container bauen; build(c) legt die Slots an. Fehler -> nil (dann eigene Anzeige).
+local function MakeNative(parent, anchor, size, build)
+  local ok, c = pcall(NewContainer, parent, anchor, size)
+  if not ok then nativeErr = tostring(c); return nil end
+  local okB, err = pcall(build, c)
+  if not okB then
+    nativeErr = tostring(err)
+    pcall(c.Hide, c)
+    if c.SetEnabled then pcall(c.SetEnabled, c, false) end
+    return nil
+  end
+  if c.SetFrameLevel and anchor.GetFrameLevel then pcall(c.SetFrameLevel, c, anchor:GetFrameLevel() + 6) end
+  c:SetEnabled(true)
+  return c
+end
+
+-- Restzeit eines Buffs (Zauber-IDs) als Zahl mitten auf anchor
+local function NativeTimer(parent, anchor, size, ids, name, fontSize, extra)
+  return MakeNative(parent, anchor, size, function(c)
+    c:AddAuraSlot(name, "HELPFUL", {
+      candidateFilters = { includeSpellIDs = IdSet(ids) },
+      initializeFrame = function(button)
+        button:EnableMouse(false)
+        button:ClearAllPoints()
+        button:SetAllPoints(anchor)
+        if extra then extra(button) end
+        local fs = button:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        fs:SetFont(STANDARD_TEXT_FONT, fontSize, "THICKOUTLINE")
+        fs:SetPoint("CENTER", anchor, "CENTER", 0, 0)
+        fs:SetTextColor(1, 1, 1)
+        BindTime(button, fs)
+      end,
+    })
+  end)
+end
+
+-- Container wechseln (nur ausserhalb des Kampfes): t[field] = aktiver Container
+local function UseNative(t, field, id, build)
+  if InCombatLockdown() then return end
+  if t[field .. "Id"] == id then return end
+  local old = t[field]
+  if old then
+    pcall(old.Hide, old)
+    if old.SetEnabled then pcall(old.SetEnabled, old, false) end
+  end
+  t[field], t[field .. "Id"] = nil, id
+  if not id then return end
+  t.ncache = t.ncache or {}
+  local c = t.ncache[id]
+  if c == nil then
+    c = build() or false
+    t.ncache[id] = c
+  elseif c then
+    pcall(c.Show, c)
+    if c.SetEnabled then pcall(c.SetEnabled, c, true) end
+  end
+  if c then t[field] = c end
+end
+
+-- Zeigt das Spiel die Zeit an dieser Stelle? (dann eigene Zahl weglassen)
+local function NativeTime(t, field)
+  return t[field] ~= nil and not NV.textBroken
+end
+
+-- Wechsel-/Zurueck-Hinweis vom Spiel: je Echo ein Rahmen mit Text, den das
+-- Spiel bei 3 Stapeln (bzw. beim Wechsel-Siegel ab 1 Stapel) einblendet.
+-- Das Addon blendet nur den Rahmen des gerade aktiven Siegels ein, im Kampf.
+
+local function HintKeys()
+  local plan = WsPlan()
+  if plan then return plan.keep, plan.swap end
+  local main = db.slots[1]
+  return main, NextSeal(main)
+end
+
+local function BuildHint(key, kind, text, fontSize)
+  local h = NV.hintHold[key]
+  local f = h.frame
+  return MakeNative(f, f, 30, function(c)
+    c:SetSize(320, 30)
+    c:AddAuraSlot("SiegelHelferHint" .. kind .. key .. fontSize, "HELPFUL", {
+      candidateFilters = { includeSpellIDs = { [SEALS[key].echo] = true } },
+      initializeFrame = function(button)
+        button:EnableMouse(false)
+        button:ClearAllPoints()
+        button:SetAllPoints(f)
+        local host = button
+        do   -- 1.4.2: beide Hinweise erst bei 3 Stapeln (Wunsch von Michael)
+          local bar = CreateFrame("StatusBar", nil, button)
+          bar:SetAllPoints(f)
+          bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+          bar:SetStatusBarColor(0, 0, 0, 0)
+          bar:EnableMouse(false)
+          local need = math.max(1, math.min(ECHO_MAX, db.stackAt or ECHO_MAX))
+          button:SetApplicationBar(bar, { minApplications = need, maxApplications = ECHO_MAX + 1 })
+          host = bar
+        end
+        local fs = host:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        fs:SetFont(STANDARD_TEXT_FONT, fontSize, "OUTLINE")
+        fs:SetPoint("CENTER", f, "CENTER", 0, 0)
+        fs:SetTextColor(0.45, 0.8, 1)
+        fs:SetText(text)
+        -- sagt dem Addon, wann das Spiel den Hinweis zeigt (fuer Ton und Leuchten)
+        local det = CreateFrame("Frame", nil, host)
+        det:SetScript("OnShow", function() NV.hint[key] = kind; NV.hintSeen = true end)
+        det:SetScript("OnHide", function() if NV.hint[key] == kind then NV.hint[key] = nil end end)
+      end,
+    })
+  end)
+end
+
+local function RefreshHints()
+  if InCombatLockdown() or not db then return end
+  local on = db.stacks and TalentKnown()
+  local main, swap = HintKeys()
+  local fontSize = math.floor(15 * ((db.hud and db.hudScale) or 1))
+  local any = false
+  for _, key in ipairs(ORDER) do
+    local s = SEALS[key]
+    if s.echo then
+      local id
+      if on and s.known then
+        if key == swap and main and SEALS[main] and SEALS[main].known then
+          id = "back:" .. L("Zurück: ", "Back: ") .. ShowName(SEALS[main])
+        else
+          local nk = NextSeal(key)
+          id = "full:" .. (nk and (L("Wechseln: ", "Switch: ") .. ShowName(SEALS[nk])) or L("Siegel wechseln!", "Switch seal!"))
+        end
+        id = id .. ":" .. (db.stackAt or ECHO_MAX) .. ":" .. fontSize
+      end
+      local h = NV.hintHold[key]
+      if not h then
+        h = { frame = CreateFrame("Frame", nil, UIParent) }
+        h.frame:SetSize(320, 30)
+        h.frame:Hide()
+        NV.hintHold[key] = h
+      end
+      UseNative(h, "c", id, function()
+        local kind, text = id:match("^(%a+):(.*):%d+:%d+$")
+        return BuildHint(key, kind, text, fontSize)
+      end)
+      if h.c then any = true end
+      h.frame:ClearAllPoints()
+      if db.hud and NV.hudNote then h.frame:SetPoint("TOP", NV.hudNote, "TOP", 0, 6)
+      else h.frame:SetPoint("CENTER", swapTxt, "CENTER", 0, 0) end
+    end
+  end
+  NV.hintsNative = any
+end
+
+  NV.UseNative, NV.NativeTimer, NV.NativeTime = UseNative, NativeTimer, NativeTime
+  NV.RefreshHints, NV.HintKeys = RefreshHints, HintKeys
+end
+
 -- Pro Slot den passenden Container einschalten (nur ausserhalb des Kampfes)
 local function RefreshNative()
   if InCombatLockdown() or not db then return end
@@ -1061,7 +1326,14 @@ local function RefreshNative()
         if c then b.native, b.nativeId = c, id end
       end
     end
+    -- NEU 1.4.2: Restzeit des Siegels vom Spiel
+    local sk = key and SEALS[key] and key
+    NV.UseNative(b, "nTime", sk and (sk .. ":" .. db.size), function()
+      return NV.NativeTimer(b.pipHost, b, db.size, SEALS[sk].ids,
+        (b:GetName() or "SiegelHelferSlot") .. "Zeit" .. sk .. db.size, math.floor(db.size * 0.42))
+    end)
   end
+  NV.RefreshHints()
 end
 
 local function Layout()
@@ -1276,6 +1548,10 @@ local function ExactUpdate(now)
   state.durObj = o
   if not o then return end
   local endT, total = DurTimes(o)
+  if (state.logDur or 0) < now then
+    state.logDur = now + 1
+    Log("DUROBJ", state.iid, endT and (endT - now), total, state.exp and (state.exp - now))
+  end
   if endT then
     if not state.exp or math.abs(endT - state.exp) > 0.05 then state.exp, state.dur = endT, total end
     if not state.exact then LearnDur(state.key, total) end
@@ -1288,6 +1564,12 @@ local function Draw()
   local now = GetTime()
   ExactUpdate(now)
   SwingSpeedRefresh(now)
+  if db.debug and now >= (state.logSnap or 0) and UnitAffectingCombat("player") then
+    state.logSnap = now + 2
+    local e = state.key and echo[state.key]
+    Log("SNAP", state.key, state.exp and (state.exp - now), state.iid, state.exact, state.durObj ~= nil,
+        e and e.n, e and (e.exp - now))
+  end
   local rem
   if state.key and state.exp then
     rem = state.exp - now
@@ -1315,10 +1597,12 @@ local function Draw()
       -- aktives Siegel: hell, Restzeit, goldener Rahmen
       b.icon:SetDesaturated(false)
       b.icon:SetVertexColor(1, 1, 1)
-      if rem < db.flashAt then
+      if NV.NativeTime(b, "nTime") and not testing then
+        b.time:SetText("")                              -- 1.4.2: Zahl kommt vom Spiel
+      elseif rem < db.flashAt then
         b.time:SetFormattedText("%.1f", rem)
       else
-        b.time:SetFormattedText("%d", math.ceil(rem))
+        b.time:SetFormattedText("%d", math.floor(rem))   -- 1.4.2: abgerundet wie die Buff-Leiste
       end
       if rem <= db.flashAt then
         local p = 0.5 + 0.5 * math.sin(now * 12)       -- schnelles Blinken
@@ -1366,24 +1650,59 @@ local function Draw()
   local hintKey, hintText
   local plan = WsPlan()
   local need = (plan and state.key == plan.keep) and plan.n or db.stackAt
-  if db.stacks and rem then
+  -- FIX 1.4.2: Hinweise nur im Kampf (ausserhalb hat "Zurueck" noch 15 Sek.
+  -- weitergeblinkt). Die Vorschau zeigt sie trotzdem.
+  local inFight = UnitAffectingCombat("player") or testing
+  if not inFight then state.backTo = nil end
+  if db.stacks and rem and inFight then
     local e = E[state.key]
     if e and e.n and e.n >= need then
-      hintKey = NextSeal(state.key)
+      local hm, hs = NV.HintKeys()
       state.swapFrom = state.key
       state.backTo = nil
-      if hintKey then hintText = L("Wechseln: ", "Switch: ") .. ShowName(SEALS[hintKey])
-      else hintText = L("Siegel wechseln!", "Switch seal!") end
-    elseif state.backTo then
-      hintKey = state.backTo
-      hintText = L("Zurück: ", "Back: ") .. ShowName(SEALS[hintKey])
+      if state.key == hs and hm and SEALS[hm] and SEALS[hm].known then
+        hintKey = hm
+        hintText = L("Zurück: ", "Back: ") .. ShowName(SEALS[hm])
+      else
+        hintKey = NextSeal(state.key)
+        if hintKey then hintText = L("Wechseln: ", "Switch: ") .. ShowName(SEALS[hintKey])
+        else hintText = L("Siegel wechseln!", "Switch seal!") end
+      end
     end
   end
+  -- NEU 1.4.2: Hinweis-Text vom Spiel. Ton und Leuchten folgen dem Spiel,
+  -- sobald es den Hinweis einmal gemeldet hat, sonst der eigenen Zaehlung.
+  local nativeText = NV.hintsNative and not testing
+  if nativeText and NV.hintSeen then
+    local kind = inFight and state.key and NV.hint[state.key]
+    if kind == "full" then
+      hintKey = NextSeal(state.key)
+      hintText = hintKey and (L("Wechseln: ", "Switch: ") .. ShowName(SEALS[hintKey])) or L("Siegel wechseln!", "Switch seal!")
+    elseif kind == "back" then
+      hintKey = NV.HintKeys()
+      hintText = hintKey and (L("Zurück: ", "Back: ") .. ShowName(SEALS[hintKey])) or nil
+    else
+      hintKey, hintText = nil, nil
+    end
+  end
+  do
+    local fightNow = UnitAffectingCombat("player") and not UnitIsDeadOrGhost("player")
+    local pa = 0.5 + 0.5 * (0.5 + 0.5 * math.sin(now * 8))
+    for key, h in pairs(NV.hintHold) do
+      local sh = nativeText and fightNow and db.stacks and rem and h.c ~= nil and state.key == key and true or false
+      if h.frame:IsShown() ~= sh then h.frame:SetShown(sh) end
+      if sh then h.frame:SetAlpha(db.hintText ~= false and pa or 0) end
+    end
+  end
+  local hudShown = Hud and Hud(now, rem, E, hintKey, hintText, testing, nativeText)
   if hintText then
     local p = 0.5 + 0.5 * math.sin(now * 8)
-    swapTxt:SetText(hintText)
-    swapTxt:SetAlpha(0.5 + 0.5 * p)
-    swapTxt:Show()
+    -- FIX 1.4.2: steht der Bogen, zeigt nur er den Text (sonst stand er doppelt da)
+    if hudShown or nativeText or db.hintText == false then swapTxt:Hide() else
+      swapTxt:SetText(hintText)
+      swapTxt:SetAlpha(0.5 + 0.5 * p)
+      swapTxt:Show()
+    end
     for i = 1, db.count do
       if slots[i].key == hintKey then
         slots[i].glow:SetColorTexture(0.3, 0.7, 1, 0.35 + 0.6 * p)
@@ -1396,7 +1715,6 @@ local function Draw()
     swapTxt:Hide()
     swapShown = false
   end
-  if Hud then Hud(now, rem, E, hintKey, hintText, testing) end
 
   -- Warnton einmal pro Siegel, wenn das Blinken beginnt
   -- (bei der Vorschau nur, wenn der Ton eingeschaltet ist – wie im Spiel)
@@ -1597,6 +1915,10 @@ if STYLE ~= "klassik" then
     end
   end
   local note = origin:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  NV.hudNote = note
+  -- NEU 1.4.2: Restzeiten vom Spiel (Mitte, oben, Echo)
+  local hudN = {}
+  local echoHold = {}
 
   -- Stapel-Quadrate (eigene Zaehlung) und Platz fuer die vom Spiel gezeichneten Punkte
   local pipHost = CreateFrame("Frame", nil, origin)
@@ -1716,6 +2038,46 @@ if STYLE ~= "klassik" then
       end
     end
     ApplyHudSpells()
+    -- NEU 1.4.2: Zahlen vom Spiel an Mitte, oben und am Echo
+    local main, swap = sealIc.key, nextIc.key
+    local nsz = math.floor(isz * 0.8 + 0.5)
+    NV.UseNative(hudN, "main", main and SEALS[main] and (main .. ":" .. isz), function()
+      return NV.NativeTimer(origin, sealIc, isz, SEALS[main].ids, "SiegelHelferHudZeitM" .. main .. isz, math.floor(isz * 0.5))
+    end)
+    NV.UseNative(hudN, "swap", swap and SEALS[swap] and (swap .. ":" .. nsz), function()
+      return NV.NativeTimer(origin, nextIc, nsz, SEALS[swap].ids, "SiegelHelferHudZeitS" .. swap .. nsz, math.floor(nsz * 0.5))
+    end)
+    hudN.mainKey, hudN.swapKey = hudN.main and main, hudN.swap and swap
+    local anyEcho = false
+    for _, kk in ipairs(ORDER) do
+      local sl = SEALS[kk]
+      if sl.echo then
+        local h = echoHold[kk]
+        if not h then
+          h = { frame = CreateFrame("Frame", nil, origin) }
+          h.frame:SetAllPoints(echoIc)
+          h.frame:Hide()
+          echoHold[kk] = h
+        end
+        local want = db.stacks and TalentKnown() and sl.known
+        NV.UseNative(h, "c", want and (kk .. ":" .. nsz), function()
+          return NV.NativeTimer(h.frame, echoIc, nsz, { sl.echo }, "SiegelHelferHudEchoZeit" .. kk .. nsz, math.floor(nsz * 0.5),
+            function(button)
+              local bd = button:CreateTexture(nil, "BACKGROUND")
+              bd:SetPoint("TOPLEFT", echoIc, "TOPLEFT", -1, 1)
+              bd:SetPoint("BOTTOMRIGHT", echoIc, "BOTTOMRIGHT", 1, -1)
+              bd:SetColorTexture(0.3, 0.7, 1, 0.5)
+              local t = button:CreateTexture(nil, "ARTWORK")
+              t:SetAllPoints(echoIc)
+              t:SetTexture(sl.icon or sl.tex)
+              t:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            end)
+        end)
+        if h.c then anyEcho = true end
+      end
+    end
+    hudN.echoOk = anyEcho
+    NV.RefreshHints()
     if db.locked then
       hud:EnableMouse(false); hud.bg:Hide(); hud.lbl:Hide()
     else
@@ -1757,7 +2119,7 @@ if STYLE ~= "klassik" then
     if hudPending then HudLayout() end
   end
 
-  Hud = function(now, rem, E, hintKey, hintText, testing)
+  Hud = function(now, rem, E, hintKey, hintText, testing, nativeText)
     if not db.hud then HudVisible(false); return end
     local fight = UnitAffectingCombat("player") and not UnitIsDeadOrGhost("player")
     local noSeal = db.warnNoSeal and anyKnown and not rem and fight
@@ -1821,8 +2183,11 @@ if STYLE ~= "klassik" then
     -- Mitte: aktives Siegel mit Restzeit (Klick wirkt immer das Haupt-Siegel).
     -- Oben: Wechsel-Siegel; laeuft es gerade, steht dort die Restzeit.
     local function Timer(f)
+      local nat = (f == sealIc and state.key == hudN.mainKey and NV.NativeTime(hudN, "main"))
+               or (f == nextIc and state.key == hudN.swapKey and NV.NativeTime(hudN, "swap"))
+      if nat and not testing then f.txt:SetText(""); return end
       if rem < db.flashAt then f.txt:SetFormattedText("%.1f", rem)
-      else f.txt:SetFormattedText("%d", math.ceil(rem)) end
+      else f.txt:SetFormattedText("%d", math.floor(rem)) end
       if rem <= db.flashAt then f.txt:SetTextColor(1, 0.3, 0.2) else f.txt:SetTextColor(1, 1, 1) end
     end
     local function Look(f, key, bright)
@@ -1856,9 +2221,16 @@ if STYLE ~= "klassik" then
     local native = false
     for _, cn in pairs(hudPip.natives) do if cn then native = true end end
     native = native and not testing
-    if e and e.n then
+    local nEcho = hudN.echoOk and not NV.textBroken and not testing
+    for kk, h in pairs(echoHold) do
+      local sh = nEcho and h.c ~= nil and kk == state.key and rem and db.stacks and true or false
+      if h.frame:IsShown() ~= sh then h.frame:SetShown(sh) end
+    end
+    if nEcho then
+      echoIc:Hide()                                  -- Echo-Symbol und Zeit kommen vom Spiel
+    elseif e and e.n then
       SetIcon(echoIc, ek)
-      echoIc.txt:SetFormattedText("%d", math.max(0, math.ceil(e.exp - now)))
+      echoIc.txt:SetFormattedText("%d", math.max(0, math.floor(e.exp - now)))
       echoIc.txt:SetTextColor(0.75, 0.9, 1)
       echoIc.glow:SetColorTexture(0.3, 0.7, 1, 0.5)
     else
@@ -1886,13 +2258,16 @@ if STYLE ~= "klassik" then
         end
       end
     end
-    if hintText then
+    if hintText and (nativeText or db.hintText == false) then
+      note:Hide()                                    -- Text zeigt das Spiel selbst
+    elseif hintText then
       note:SetText(hintText); note:SetTextColor(0.45, 0.8, 1); note:SetAlpha(0.5 + 0.5 * pulse); note:Show()
     elseif noSeal then
       note:SetText(L("KEIN SIEGEL!", "NO SEAL!")); note:SetTextColor(1, 0.2, 0.1); note:SetAlpha(0.4 + 0.6 * pulse); note:Show()
     else
       note:Hide()
     end
+    return true
   end
 end
 
@@ -2004,7 +2379,7 @@ local ROW_H = 38
 local function BuildMenu()
   menu = CreateFrame("Frame", "SiegelHelferMenu", UIParent)
   local HUDV = (STYLE ~= "klassik")
-  menu:SetSize(350, 694 + 54 + (HUDV and 80 or 0))
+  menu:SetSize(350, 694 + 54 + 26 + (HUDV and 80 or 0))
   menu:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
   menu:SetFrameStrata("DIALOG")
   menu:SetMovable(true)
@@ -2103,8 +2478,8 @@ local function BuildMenu()
   -- NEU 1.1.0: Wechseln ab N Stapeln (Entfesselter Zorn)
   y = y - 28
   menu.stackText = Stepper(menu, y,
-    function() db.stackAt = math.max(1, db.stackAt - 1); UpdateMenu() end,
-    function() db.stackAt = math.min(ECHO_MAX, db.stackAt + 1); UpdateMenu() end)
+    function() db.stackAt = math.max(1, db.stackAt - 1); NV.RefreshHints(); UpdateMenu() end,
+    function() db.stackAt = math.min(ECHO_MAX, db.stackAt + 1); NV.RefreshHints(); UpdateMenu() end)
 
   -- Haekchen, zwei Spalten
   -- NEU 1.3.0: Ton auswaehlen (spielt ihn gleich zur Probe)
@@ -2150,6 +2525,10 @@ local function BuildMenu()
       "Schwungtimer im Bogen", "Swing timer in arc", "hudSwing")
     y = y - 52
   end
+  -- NEU 1.4.2: Hinweis-Text "Wechseln/Zurueck" ein/aus
+  menu.checks[#menu.checks + 1] = Check(menu, 12, y - 130,
+    "Wechsel-Hinweis als Text", "Switch hint as text", "hintText")
+  y = y - 26
 
   -- Sprache: Automatisch / Deutsch / English
   y = y - 138
@@ -2377,6 +2756,7 @@ local function Help()
                " stacks on | off | <1-3>  – Unsealed Wrath stacks, switch at N stacks") .. " (" .. db.stackAt .. ")")
   Print(c .. L(" echo  – zeigt, was das Addon über die Echo-Buffs weiß", " echo  – shows what the addon knows about the Echo buffs"))
   Print(c .. L(" schwung  – Schwungbalken an/aus", " swing  – swing bar on/off"))
+  Print(c .. L(" hinweis  – Wechsel-Hinweis als Text an/aus", " hint  – switch hint as text on/off"))
   if STYLE ~= "klassik" then
     Print(c .. L(" leiste  – Siegel-Leiste an/aus (der Bogen bleibt)", " bar  – seal bar on/off (the arc stays)"))
     Print(c .. L(" seite links | rechts  – Bogen links oder rechts (gespiegelt)", " side left | right  – arc on the left or right (mirrored)"))
@@ -2434,6 +2814,13 @@ SlashCmdList.SIEGELHELFER = function(msg)
   elseif cmd == "test" then
     StartTest()
     Print(L("Vorschau läuft.", "Preview running."))
+  elseif cmd == "log" then
+    if a == "an" or a == "on" then db.debug = true; db.log = {}
+    elseif a == "aus" or a == "off" then db.debug = false
+    elseif a == "leeren" or a == "clear" then db.log = {}
+    else db.debug = not db.debug end
+    Print(L("Protokoll: ", "Log: ") .. (db.debug and L("an", "on") or L("aus", "off")) .. " (" .. #(db.log or {}) ..
+          L(" Zeilen, wird beim Ausloggen oder /reload gespeichert)", " lines, saved on logout or /reload)"))
   elseif cmd == "status" then
     local key, ex = ReadSealAura()
     Print(L("Buff gelesen: ", "Buff read: ") .. (key and ShowName(SEALS[key]) or "–") ..
@@ -2466,6 +2853,7 @@ SlashCmdList.SIEGELHELFER = function(msg)
     if a == "an" or a == "on" then db.stacks = true
     elseif a == "aus" or a == "off" then db.stacks = false
     elseif n and n >= 1 and n <= ECHO_MAX then db.stackAt = math.floor(n); db.stacks = true end
+    NV.RefreshHints()
     Print(L("Stapel-Anzeige: ", "Stack display: ") .. (db.stacks and L("an", "on") or L("aus", "off")) ..
           L(" – Wechseln ab ", " – switch at ") .. db.stackAt .. L(" Stapeln", " stacks"))
   elseif cmd == "minimap" then
@@ -2517,6 +2905,13 @@ SlashCmdList.SIEGELHELFER = function(msg)
     db.bar = not (db.bar ~= false)
     Layout()
     Print(L("Siegel-Leiste: ", "Seal bar: ") .. (db.bar and L("an", "on") or L("aus", "off")))
+  elseif cmd == "hinweis" or cmd == "hint" then
+    if a == "an" or a == "on" then db.hintText = true
+    elseif a == "aus" or a == "off" then db.hintText = false
+    else db.hintText = (db.hintText == false) end
+    Print(L("Wechsel-Hinweis als Text: ", "Switch hint as text: ") .. (db.hintText ~= false and L("an", "on") or L("aus", "off")) ..
+          L(" (Ton und Leuchten bleiben)", " (sound and glow stay)"))
+    UpdateMenu()
   elseif cmd == "schwung" or cmd == "swing" then
     db.swingBar = not db.swingBar
     Print(L("Schwungbalken: ", "Swing bar: ") .. (db.swingBar and L("an", "on") or L("aus", "off")))
@@ -2525,7 +2920,9 @@ SlashCmdList.SIEGELHELFER = function(msg)
     local now = GetTime()
     Print(string.format(L("Schläge: %d Treffer, %d verfehlt, %d über Buffs, %d ohne Wertung. Ziel-Meldungen: %d (lesbar %d)",
                           "Swings: %d hit, %d avoided, %d via buffs, %d unrated. Target reports: %d (readable %d)"),
-          tally.hit, tally.avoided, tally.aura, tally.none, tally.uc, tally.ucRead))
+          tally.hit, tally.avoided, tally.aura, tally.none, tally.uc, tally.ucRead) ..
+          L(", davon Nahkampf ", ", melee ") .. (tally.ucMelee or 0) ..
+          (lagN > 0 and string.format(L(", Verzögerung %.2f s", ", delay %.2f s"), lagSum / lagN) or ""))
     Print(L("Talent Entfesselter Zorn: ", "Talent Unsealed Wrath: ") .. tostring(TalentKnown() and true or false) ..
           (db.echoSeen and L(" (Echo schon gesehen)", " (Echo seen before)") or ""))
     for _, k in ipairs(ORDER) do
@@ -2580,6 +2977,33 @@ ev:SetScript("OnEvent", function(self, event, ...)
   if not ok then ReportError(event, err) end
 end)
 OnEventBody = (function(self, event, ...)
+  if db and db.debug and event ~= "PLAYER_LOGIN" then
+    if event == "UNIT_AURA" then
+      local u, info = ...
+      if u == "player" and type(info) == "table" then
+        local add = {}
+        local a = pl(info.addedAuras)
+        if type(a) == "table" then
+          for _, x in ipairs(a) do
+            if type(x) == "table" then
+              add[#add + 1] = LV(x.auraInstanceID) .. ":" .. LV(x.spellId) .. ":" .. LV(x.name) .. ":" .. LV(x.duration) .. ":" .. LV(x.applications)
+            else add[#add + 1] = LV(x) end
+          end
+        elseif info.addedAuras ~= nil then add[1] = "S" end
+        Log("AURA", "add[" .. table.concat(add, " ") .. "]", "upd", info.updatedAuraInstanceIDs,
+            "rem", info.removedAuraInstanceIDs, "full", info.isFullUpdate)
+      end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+      local u, _, sid = ...
+      if u == "player" then Log("CAST", sid, SpellName(pl(sid) or 0)) end
+    elseif event == "UNIT_COMBAT" then
+      Log("COMBAT", ...)
+    elseif event == "PLAYER_SWING" then
+      Log("SWING", ...)
+    else
+      Log("EV", event)
+    end
+  end
   if event == "PLAYER_LOGIN" then
     local _, class = UnitClass("player")
     if class ~= "PALADIN" then return end

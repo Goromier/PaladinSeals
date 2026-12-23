@@ -1,5 +1,8 @@
 # Siegel-Helfer / Paladin Seals – Changelog
 
+## 1.4.3 (24.12.2026)
+- **Behoben: Fehlermeldung nach dem Einloggen.** Das Spiel sperrt an einer Stelle die Rückmeldung, wann der Wechsel- oder Zurück-Hinweis erscheint („Cannot assign script handler for 'onshow'“). Das Addon fängt die Sperre jetzt ab, Ton und Leuchten richten sich dann nach der eigenen Stapel-Zählung.
+
 ## 1.4.2 (21.12.2026)
 - **Umbau: Zeiten, Echo und Hinweise zeigt jetzt das Spiel selbst an.** Im Kampf hält WoW Forever die Buff-Werte geheim, darum hat das Addon bisher mitgezählt und geschätzt. Das ging immer wieder daneben. Jetzt zeichnet das Spiel die Zahlen direkt vom Buff, so wie in der Buff-Leiste, auch im Kampf:
   - Siegel-Restzeit in der Bogen-Mitte, oben am Bogen und auf der Siegel-Leiste

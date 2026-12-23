@@ -1,0 +1,19 @@
+# Einstellungen für den BigWigs Packager (https://github.com/BigWigsMods/packager).
+# In die Zip kommt nur der Ordner SiegelHelfer.
+package-as: SiegelHelfer
+
+move-folders:
+  SiegelHelfer/SiegelHelfer: SiegelHelfer
+
+ignore:
+  - CHANGELOG.md
+  - LICENSE
+  - README.md
+  - release-notes.md
+  - media
+  - screenshots
+
+# Diese Datei legt der Ablauf in .github/workflows/curseforge.yml an.
+manual-changelog:
+  filename: release-notes.md
+  markup-type: markdown

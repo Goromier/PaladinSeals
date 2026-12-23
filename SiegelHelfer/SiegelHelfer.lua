@@ -1,5 +1,5 @@
 ------------------------------------------------------------
--- Siegel-Helfer / Paladin Seals 1.4.2 – Goromier
+-- Siegel-Helfer / Paladin Seals 1.4.3 – Goromier
 -- Siegel-Slots fuer den Paladin (WoW Forever):
 --  * 1 bis 7 Slots, waagerecht oder senkrecht, Klick wirkt das Siegel
 --  * Restlaufzeit nur am aktiven Siegel, erst NACH dem Wirken
@@ -16,7 +16,7 @@
 -- Befehl: /siegel oder /seals oeffnet das Menue (Kurzform /sh), /siegel hilfe
 ------------------------------------------------------------
 local ADDON, ns = ...
-local VERSION = "1.4.2"
+local VERSION = "1.4.3"
 -- Optik: "bogen" = Siegel-Bogen neben der Figur + Siegel-Leiste (beides abschaltbar),
 -- "klassik" = nur die Siegel-Slots
 local STYLE = "bogen"
@@ -1251,8 +1251,12 @@ local function BuildHint(key, kind, text, fontSize)
         fs:SetText(text)
         -- sagt dem Addon, wann das Spiel den Hinweis zeigt (fuer Ton und Leuchten)
         local det = CreateFrame("Frame", nil, host)
-        det:SetScript("OnShow", function() NV.hint[key] = kind; NV.hintSeen = true end)
-        det:SetScript("OnHide", function() if NV.hint[key] == kind then NV.hint[key] = nil end end)
+        -- FIX 1.4.3: WoW sperrt OnShow/OnHide hier teilweise (geheime Buff-Werte).
+        -- Dann bleibt NV.hintSeen leer, Ton und Leuchten folgen der eigenen Zaehlung.
+        -- OnHide zuerst: ohne OnHide darf OnShow den Hinweis nie setzen.
+        if pcall(det.SetScript, det, "OnHide", function() if NV.hint[key] == kind then NV.hint[key] = nil end end) then
+          pcall(det.SetScript, det, "OnShow", function() NV.hint[key] = kind; NV.hintSeen = true end)
+        end
       end,
     })
   end)
